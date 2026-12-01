@@ -14,7 +14,6 @@ y, una vez abierta con internet, funciona sin conexión.
 | `vendor/` | three.js r128, OrbitControls y las fuentes (Barlow, JetBrains Mono), locales para andar sin internet. |
 | `manifest.webmanifest`, `icons/` | Datos e íconos para instalar la app (pantalla completa, orientación libre). |
 | `sw.js` | Service worker: guarda la app en el dispositivo para usarla sin conexión. |
-| `ejemplo/as1.stp` | Ensamble de ejemplo que se carga al abrir. |
 | `tools/servidor.mjs` | Servidor local de prueba (no hace falta subirlo). |
 | `license.*.txt`, `vendor/fonts/OFL-*.txt` | Licencias de OpenCascade, occt-import-js (LGPL) y las fuentes (OFL). |
 
@@ -22,13 +21,27 @@ y, una vez abierta con internet, funciona sin conexión.
 
 - Abrir `.step` / `.stp` (también `.iges` y `.brep`).
 - Rotar, zoom y desplazar con los dedos; vistas ISO, frente, superior y lateral.
-- Árbol del ensamble: mostrar/ocultar piezas y subensambles.
+- Árbol del ensamble: mostrar/ocultar piezas y subensambles (las ramas se arman al desplegarlas).
+- **Medir** (botón de la barra de abajo). Cada toque marca un **Punto** o un **Eje**, y se pueden combinar:
+  - Punto–punto: distancia y ΔX ΔY ΔZ. El punto se pega a la esquina más cercana si tocás cerca de una.
+  - Eje–eje: tocando la pared de dos agujeros o ejes, distancia entre ejes paralelos; si no son
+    paralelos, distancia mínima y ángulo. Muestra el Ø de cada uno.
+  - Punto–eje: distancia perpendicular del punto al eje.
+  - El eje se calcula con la cara cilíndrica tocada (dirección por las normales y centro/Ø por ajuste de
+    círculo sobre los vértices de la triangulación, que están sobre la superficie real), así que no depende
+    de dónde toques la pared. Una cara plana, cónica o esférica en modo Eje se rechaza con un aviso.
 - Tocar una pieza: nombre, medidas, encuadrar, aislar, ocultar, cambiar color.
-- **Guardar** archivos en el dispositivo (IndexedDB, comprimidos). La pestaña **Archivos** los lista
+- **Guardar** archivos en el dispositivo (IndexedDB, comprimidos). Junto con el STEP se guarda la
+  geometría ya triangulada: reabrir un archivo guardado no vuelve a pasar por OpenCascade y tarda
+  milisegundos en vez de segundos (misma geometría, misma calidad). La pestaña **Archivos** los lista
   para abrir o borrar (borrar pide un segundo toque) y muestra el espacio usado. Los colores que
   cambies en un archivo guardado se guardan solos.
 - Se pide almacenamiento persistente para que el navegador no borre los archivos. Chrome lo concede
   sobre todo cuando la app está instalada en la pantalla principal; el medidor dice “protegido” cuando está concedido.
+- Al abrir la app no se carga ningún ensamble: el lector se descarga/compila en segundo plano y la
+  pantalla de inicio ofrece abrir un STEP o los archivos guardados.
+- Rendimiento: el lector entrega la geometría en arrays tipados transferidos sin copiar (menos memoria
+  y menos espera en ensambles grandes), índices de 16 bits cuando alcanza, y solo se dibuja cuando algo cambia.
 - Diseño: en tablet horizontal el árbol/archivos y la ficha de la pieza van en un panel fijo a la derecha;
   en vertical, en una franja abajo. En el celular siguen siendo hojas que suben desde abajo.
 
@@ -42,12 +55,13 @@ node tools/servidor.mjs 8000
 ```
 
 y abrir http://localhost:8000 (el worker y el .wasm no cargan con `file://`).
+Con `?prueba` al final de la dirección se expone `window.__visor` para pruebas automáticas.
 
 ## Publicar (GitHub Pages, gratis, HTTPS)
 
 1. Entrá a https://github.com con tu cuenta (o creá una) y tocá **New repository**.
    Nombre: `visor-ensambles`, visibilidad **Public** (Pages gratis requiere repositorio público;
-   ojo que el ejemplo `as1.stp` queda visible para cualquiera — los archivos que guardes en la tablet no se suben nunca).
+   los archivos que guardes en la tablet no se suben nunca).
 2. En el repositorio vacío: **uploading an existing file** → arrastrá **el contenido** de esta carpeta
    (no la carpeta en sí: `index.html` tiene que quedar en la raíz) → **Commit changes**.
    La carpeta `tools/` no hace falta.
@@ -58,11 +72,11 @@ y abrir http://localhost:8000 (el worker y el .wasm no cargan con `file://`).
 
 ### Actualizar la app ya publicada
 
-Subí los archivos cambiados y **cambiá `VERSION` en `sw.js`** (por ejemplo `visor-v2`). La tablet baja la
+Subí los archivos cambiados y **cambiá `VERSION` en `sw.js`** (hoy es `visor-v2`; la próxima, `visor-v3`). La tablet baja la
 versión nueva la próxima vez que abra la app con internet y la usa a partir de la apertura siguiente.
 
 ## Instalar en la tablet (Chrome en Android)
 
-1. Abrí el link en **Chrome** y esperá a que cargue el ensamble de ejemplo (la primera vez baja ~8 MB).
+1. Abrí el link en **Chrome** con Wi-Fi y esperá unos segundos (la primera vez baja ~8 MB).
 2. Menú **⋮** → **Agregar a la pantalla principal** (o **Instalar app**) → **Instalar**.
 3. Abrila desde el ícono: se ve a pantalla completa y anda sin internet.

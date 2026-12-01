@@ -1,7 +1,7 @@
 // Service worker: guarda la app completa (página, lector y .wasm ~7 MB) para que ande sin internet.
 // Al publicar cambios, subí el número de VERSION: así la tablet baja la versión nueva
 // la próxima vez que abra la app con conexión y borra la anterior.
-const VERSION = 'visor-v1';
+const VERSION = 'visor-v2';
 const ASSETS = [
   './',
   'index.html',
@@ -22,8 +22,7 @@ const ASSETS = [
   'icons/icon.svg',
   'icons/icon-192.png',
   'icons/icon-512.png',
-  'icons/icon-maskable-512.png',
-  'ejemplo/as1.stp'
+  'icons/icon-maskable-512.png'
 ];
 
 self.addEventListener('install', (e) => {

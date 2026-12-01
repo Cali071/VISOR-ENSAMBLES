@@ -60,7 +60,7 @@ button:focus-visible, label:focus-within { outline: 2px solid var(--accent); out
 
 .app {
   /* fijada a la pantalla: nada puede desplazar la página y esconder la barra de arriba */
-  position: fixed; inset: 0; overflow: hidden;
+  position: fixed; inset: 0; overflow: hidden; overflow: clip; /* clip: ni el foco ni scrollIntoView pueden desplazarla */
   display: flex; flex-direction: column;
   padding-top: env(safe-area-inset-top, 0px);
 }
@@ -206,6 +206,7 @@ label.tool input { position: absolute; inset: 0; width: 100%; height: 100%; opac
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 .sheet.open { transform: translateY(0); }
+.sheet:not(.open) { pointer-events: none; } /* mientras baja no atrapa toques de la barra */
 .sheet-grip { width: 40px; height: 4px; border-radius: 4px; background: var(--line); margin: 8px auto 2px; }
 .sheet-head {
   display: flex; align-items: center; gap: 8px; padding: 6px 16px 10px;
@@ -272,11 +273,41 @@ label.tool input { position: absolute; inset: 0; width: 100%; height: 100%; opac
 .meter { padding: 10px 16px 0; font-family: var(--f-data); font-size: 11px; color: var(--muted); }
 
 .toast {
-  position: absolute; left: 50%; top: 12px; transform: translateX(-50%); z-index: 6;
-  background: var(--fg); color: var(--bg); border-radius: 999px; padding: 8px 14px;
+  /* debajo de la barra superior y sin atrapar toques: nunca tapa Guardar ni Abrir */
+  position: absolute; left: 50%; top: calc(env(safe-area-inset-top, 0px) + 76px); transform: translateX(-50%); z-index: 6;
+  pointer-events: none; text-align: center; width: max-content;
+  background: var(--fg); color: var(--bg); border-radius: 18px; padding: 8px 14px;
   font-weight: 600; font-size: 14px; box-shadow: var(--shadow); max-width: calc(100% - 32px);
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
+
+/* ---- Medir ---- */
+.measure {
+  position: absolute; left: 12px; right: 12px; bottom: 12px; z-index: 2;
+  background: var(--surface); border: 1px solid var(--line); border-left: 4px solid var(--hi);
+  border-radius: var(--r); box-shadow: var(--shadow); padding: 10px 12px; display: grid; gap: 6px;
+}
+.m-top { display: flex; align-items: center; gap: 8px; }
+.seg { display: inline-flex; flex: 1; border: 1px solid var(--line); border-radius: 999px; padding: 3px; background: var(--surface-2); }
+.seg button {
+  flex: 1; border: 0; background: none; border-radius: 999px; padding: 7px 12px; font-weight: 600; font-size: 14px; cursor: pointer; color: var(--muted);
+}
+.seg button.on { background: var(--accent); color: var(--accent-ink); }
+.chip:disabled { opacity: .4; }
+.m-res { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; min-height: 1.2em; }
+.m-title { font-size: 13px; color: var(--muted); font-weight: 600; }
+.m-val { font-family: var(--f-data); font-weight: 500; font-size: 24px; font-variant-numeric: tabular-nums; }
+.m-val:empty { display: none; }
+.m-sub { font-family: var(--f-data); font-size: 12px; color: var(--muted); flex-basis: 100%; }
+.m-sub:empty { display: none; }
+.m-hint { margin: 0; font-size: 13px; color: var(--muted); line-height: 1.35; }
+.m-tag {
+  position: absolute; left: 0; top: 0; z-index: 1; pointer-events: none; white-space: nowrap;
+  font-family: var(--f-data); font-size: 13px; font-weight: 500; padding: 3px 8px; border-radius: 6px;
+  background: var(--surface); color: var(--fg); border: 1px solid var(--line); box-shadow: 0 2px 8px rgba(0,0,0,.2);
+}
+.m-tag.main { background: var(--hi); color: #16202b; border-color: transparent; font-size: 15px; }
+.m-tag.axis { color: var(--accent); }
+.viewport.measuring canvas { cursor: crosshair; }
 
 /* Celular: el escenario y el panel no existen como cajas; las hojas suben desde abajo como siempre */
 .stage, .panel { display: contents; }
@@ -347,6 +378,14 @@ label.tool input { position: absolute; inset: 0; width: 100%; height: 100%; opac
   .empty { padding: 24px 20px; font-size: 16px; }
 
   .dims { font-size: 14px; left: 20px; top: 16px; padding: 8px 12px; }
+  .measure { left: 50%; right: auto; transform: translateX(-50%); width: min(620px, calc(100% - 40px)); bottom: 20px; padding: 14px 18px; gap: 10px; }
+  .seg button { min-height: 50px; font-size: 17px; padding: 0 18px; }
+  .m-title { font-size: 15px; }
+  .m-val { font-size: 32px; }
+  .m-sub { font-size: 14px; }
+  .m-hint { font-size: 15px; }
+  .m-tag { font-size: 15px; padding: 4px 10px; }
+  .m-tag.main { font-size: 18px; }
   .views { right: 16px; top: 16px; gap: 10px; }
   .views button { width: 68px; height: 56px; font-size: 14px; border-radius: 14px; }
 
@@ -354,7 +393,7 @@ label.tool input { position: absolute; inset: 0; width: 100%; height: 100%; opac
   .tool { min-height: 68px; font-size: 15px; gap: 4px; align-content: center; }
   .tool svg { width: 30px; height: 30px; }
   .tool.on { background: color-mix(in srgb, var(--accent) 12%, transparent); }
-  .toast { font-size: 16px; padding: 12px 20px; top: 16px; }
+  .toast { font-size: 16px; padding: 12px 20px; top: calc(env(safe-area-inset-top, 0px) + 96px); max-width: 560px; }
   .status-card { max-width: 420px; padding: 24px 28px; }
   .status-card strong { font-size: 21px; }
   .status-card p { font-size: 16px; }
@@ -375,8 +414,8 @@ label.tool input { position: absolute; inset: 0; width: 100%; height: 100%; opac
 <div class="app">
   <header class="top">
     <div class="brand">
-      <small id="fileTag">Ejemplo</small>
-      <strong id="fileName">Cargando…</strong>
+      <small id="fileTag">Visor STEP</small>
+      <strong id="fileName">Abrí un ensamble</strong>
     </div>
     <button type="button" class="save-btn" id="btnSave" hidden>
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4h11l3 3v13H5z"/><path d="M8 4v5h7V4M8 20v-6h8v6"/></svg>
@@ -419,11 +458,29 @@ label.tool input { position: absolute; inset: 0; width: 100%; height: 100%; opac
       </div>
     </section>
 
+    <section class="measure" id="measure" hidden aria-live="polite">
+      <div class="m-top">
+        <div class="seg" id="mKind" role="group" aria-label="Qué marca cada toque">
+          <button type="button" data-k="point" class="on">Punto</button>
+          <button type="button" data-k="axis">Eje</button>
+        </div>
+        <button type="button" class="chip ghost" id="mClear" disabled>Borrar</button>
+        <button type="button" class="chip" id="mExit">Salir</button>
+      </div>
+      <div class="m-res">
+        <span class="m-title" id="mTitle">Medir</span>
+        <strong class="m-val" id="mVal"></strong>
+        <span class="m-sub" id="mSub"></span>
+      </div>
+      <p class="m-hint" id="mHint"></p>
+    </section>
+
     <div class="status" id="status">
       <div class="status-card" id="statusCard">
-        <strong id="statusTitle">Preparando el lector</strong>
-        <p id="statusText">La primera vez descarga unos 7 MB. Después queda guardado en el navegador.</p>
-        <div class="bar" id="statusBar"><i></i></div>
+        <strong id="statusTitle">Abrí un ensamble</strong>
+        <p id="statusText">Tocá “Abrir STEP” y elegí un .step o .stp exportado desde SolidWorks.</p>
+        <div class="bar" id="statusBar" hidden><i></i></div>
+        <button type="button" class="chip" id="statusAction" hidden>Ver archivos guardados</button>
       </div>
     </div>
   </main>
@@ -448,7 +505,7 @@ label.tool input { position: absolute; inset: 0; width: 100%; height: 100%; opac
         <span class="count" id="partCount"></span>
         <button type="button" class="chip ghost" id="sheetClose">Listo</button>
       </div>
-      <div class="tree" id="tree"><div class="empty"><strong>Cargando el ensamble…</strong></div></div>
+      <div class="tree" id="tree"><div class="empty"><strong>Todavía no hay un ensamble abierto</strong>Abrí un STEP para ver sus piezas acá.</div></div>
     </section>
   </aside>
   </div>
@@ -461,6 +518,10 @@ label.tool input { position: absolute; inset: 0; width: 100%; height: 100%; opac
     <button type="button" class="tool" id="btnFit" disabled>
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/><rect x="9" y="9" width="6" height="6" rx="1"/></svg>
       Encuadrar
+    </button>
+    <button type="button" class="tool" id="btnMeasure" disabled>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 16.5L16.5 3 21 7.5 7.5 21z"/><path d="M7 13l1.5 1.5M10 10l2 2M13 7l1.5 1.5"/></svg>
+      Medir
     </button>
     <button type="button" class="tool" id="btnEdges" disabled>
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 12l8-4.5M12 12L4 7.5M12 12v9"/></svg>
@@ -491,6 +552,7 @@ label.tool input { position: absolute; inset: 0; width: 100%; height: 100%; opac
   const CARET = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>';
 
   window.addEventListener('scroll', () => { if (window.scrollY || window.scrollX) window.scrollTo(0, 0); }, { passive: true });
+  document.querySelector('.app').addEventListener('scroll', (e) => { e.currentTarget.scrollTop = 0; e.currentTarget.scrollLeft = 0; });
 
   // ---------- Escena ----------
   const viewport = $('viewport');
@@ -528,13 +590,15 @@ label.tool input { position: absolute; inset: 0; width: 100%; height: 100%; opac
   new ResizeObserver(resize).observe(viewport);
   controls.addEventListener('change', () => { needsRender = true; });
 
-  (function loop() {
+  // el primer cuadro se dibuja después de que termina de cargar todo el script
+  requestAnimationFrame(function loop() {
     requestAnimationFrame(loop);
     if (controls.update() || needsRender) {
       renderer.render(scene, camera);
+      placeTags();
       needsRender = false;
     }
-  })();
+  });
 
   // ---------- Lector (worker) ----------
   let worker = null, reqId = 0;
@@ -589,6 +653,30 @@ label.tool input { position: absolute; inset: 0; width: 100%; height: 100%; opac
     return null;
   }
 
+  const okResult = (r) => r && r.success && r.meshes && r.meshes.length;
+
+  // Prepara la pantalla para un archivo nuevo (lo que se abre reemplaza al actual)
+  function beginLoad(name, tag, label, opts, bytes) {
+    exitMeasure();
+    current = { name, docId: opts.docId || null, bytes: bytes || null, result: null };
+    updateSaveBtn(); renderFiles();
+    $('fileTag').textContent = tag;
+    $('fileName').textContent = label || name;
+    autoClose(); clearSelection();
+  }
+  function failLoad(title, text) {
+    showError(title, text);
+    current = { name: null, docId: null, bytes: null, result: null }; updateSaveBtn();
+    return false;
+  }
+  function showResult(result, opts) {
+    current.result = result;
+    buildModel(result);
+    if (opts.colors) applySavedColors(opts.colors);
+    hideStatus();
+    if (wide.matches && !isOpen('filesSheet')) openSheet('sheet');
+  }
+
   async function loadBuffer(buffer, name, tag, label, opts) {
     opts = opts || {};
     const fmt = formatOf(name);
@@ -596,28 +684,19 @@ label.tool input { position: absolute; inset: 0; width: 100%; height: 100%; opac
       showError('Formato no compatible', 'Abrí un archivo .step o .stp (también sirven .iges y .brep). Los .SLDASM hay que exportarlos a STEP desde SolidWorks.');
       return false;
     }
-    // lo que se abre de nuevo reemplaza al actual
-    current = { name, docId: opts.docId || null, bytes: opts.keepBytes ? new Uint8Array(buffer.slice(0)) : null };
-    updateSaveBtn(); renderFiles();
-    $('fileTag').textContent = tag;
-    $('fileName').textContent = label || name;
-    autoClose(); clearSelection();
+    beginLoad(name, tag, label, opts, opts.keepBytes ? new Uint8Array(buffer.slice(0)) : null);
     setStatus('Leyendo ' + (label || name), 'Abriendo el archivo…');
     try {
+      const t0 = performance.now();
       const result = await readCad(buffer, fmt);
-      if (!result || !result.success || !result.meshes || !result.meshes.length) {
-        showError('No se pudo leer el archivo', 'El archivo no tiene sólidos o está dañado. Probá exportarlo de nuevo desde SolidWorks como STEP AP214.');
-        current = { name: null, docId: null, bytes: null }; updateSaveBtn();
-        return false;
-      }
-      buildModel(result);
-      if (opts.colors) applySavedColors(opts.colors);
-      hideStatus();
+      if (!okResult(result)) return failLoad('No se pudo leer el archivo', 'El archivo no tiene sólidos o está dañado. Probá exportarlo de nuevo desde SolidWorks como STEP AP214.');
+      showResult(result, opts);
+      console.info('[visor] ' + name + ': leído y triangulado en ' + Math.round(performance.now() - t0) + ' ms');
+      // archivo guardado sin malla en caché (guardado con la versión anterior): se agrega ahora
+      if (opts.docId && libOk) lib.putMesh(opts.docId, result).catch(() => {});
       return true;
     } catch (err) {
-      showError('No se pudo leer el archivo', 'Puede ser demasiado grande para el celular o estar dañado. Detalle: ' + err.message);
-      current = { name: null, docId: null, bytes: null }; updateSaveBtn();
-      return false;
+      return failLoad('No se pudo leer el archivo', 'Puede ser demasiado grande para este dispositivo o estar dañado. Detalle: ' + err.message);
     }
   }
 
@@ -642,11 +721,15 @@ label.tool input { position: absolute; inset: 0; width: 100%; height: 100%; opac
 
   function makeMesh(m, label) {
     const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.Float32BufferAttribute(m.attributes.position.array, 3));
-    if (m.attributes.normal) g.setAttribute('normal', new THREE.Float32BufferAttribute(m.attributes.normal.array, 3));
+    // los arrays ya vienen tipados del lector (o de la caché): se usan sin copiar
+    const typed = (a, T) => (a instanceof T ? a : T.from(a));
+    const pos = typed(m.attributes.position.array, Float32Array);
+    g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    if (m.attributes.normal) g.setAttribute('normal', new THREE.BufferAttribute(typed(m.attributes.normal.array, Float32Array), 3));
     const idx = m.index.array;
-    g.setIndex(new (idx.length > 65535 ? THREE.Uint32BufferAttribute : THREE.Uint16BufferAttribute)(idx, 1));
+    g.setIndex(new THREE.BufferAttribute(ArrayBuffer.isView(idx) ? idx : (pos.length / 3 > 65535 ? Uint32Array : Uint16Array).from(idx), 1));
     if (!m.attributes.normal) g.computeVertexNormals();
+    g.computeBoundingSphere(); g.computeBoundingBox();
     const color = softColor(m.color);
     const mat = new THREE.MeshStandardMaterial({
       color, metalness: 0.15, roughness: 0.55, side: THREE.DoubleSide,
@@ -656,6 +739,7 @@ label.tool input { position: absolute; inset: 0; width: 100%; height: 100%; opac
     mesh.name = label;
     mesh.userData.baseColor = color.clone();
     mesh.userData.fileColor = color.clone();
+    mesh.userData.faces = m.brep_faces || null;   // rangos de triángulos de cada cara B-rep (para medir)
     partCount++;
     return mesh;
   }
@@ -702,7 +786,7 @@ label.tool input { position: absolute; inset: 0; width: 100%; height: 100%; opac
       partCount + (partCount === 1 ? ' sólido' : ' sólidos');
     $('dims').hidden = false;
     $('views').hidden = false;
-    ['btnTree', 'btnFit', 'btnEdges', 'btnShowAll'].forEach((id) => $(id).disabled = false);
+    ['btnTree', 'btnFit', 'btnMeasure', 'btnEdges', 'btnShowAll'].forEach((id) => $(id).disabled = false);
     $('partCount').textContent = partCount + (partCount === 1 ? ' sólido' : ' sólidos');
 
     const diag = s.length() || 1;
@@ -793,7 +877,7 @@ label.tool input { position: absolute; inset: 0; width: 100%; height: 100%; opac
     down = null;
     if (moved > 8 || dt > 450) return;
     const hit = pickAt(e.clientX, e.clientY);
-    // Punto de extensión: aquí entrará el modo "medir" (usa hit.point y hit.face).
+    if (measuring) { measureTap(hit); return; }
     if (hit) select(hit.object); else clearSelection();
   });
 
@@ -804,6 +888,312 @@ label.tool input { position: absolute; inset: 0; width: 100%; height: 100%; opac
     const hits = ray.intersectObject(model, true).filter((h) => h.object.isMesh && isShown(h.object));
     return hits[0] || null;
   }
+
+  // ---------- Medir ----------
+  // Cada toque da un "punto" o un "eje":
+  //  · Punto: el lugar tocado sobre la superficie; si cae cerca de un vértice (esquina) se pega a él.
+  //  · Eje: se toca la pared de un agujero o de un eje; con los triángulos de esa cara B-rep se
+  //    calcula el eje del cilindro (dirección por las normales, centro y Ø por ajuste de círculo).
+  //    Los vértices de la triangulación están sobre la superficie real, así que el ajuste es exacto.
+  // Combinaciones: punto–punto (distancia y ΔX ΔY ΔZ), eje–eje (distancia entre ejes paralelos,
+  // o distancia mínima y ángulo si no lo son) y punto–eje (distancia perpendicular al eje).
+  let measuring = false, mKind = 'point', mPicks = [];
+  const mGroup = new THREE.Group();
+  mGroup.renderOrder = 10;
+  scene.add(mGroup);
+  const mTags = [];   // etiquetas HTML ancladas a puntos 3D
+
+  const dotTex = (() => {
+    const c = document.createElement('canvas'); c.width = c.height = 64;
+    const g = c.getContext('2d');
+    g.beginPath(); g.arc(32, 32, 26, 0, Math.PI * 2); g.fillStyle = '#fff'; g.fill();
+    g.lineWidth = 8; g.strokeStyle = '#000'; g.stroke();
+    return new THREE.CanvasTexture(c);
+  })();
+
+  function setMeasuring(on) {
+    measuring = on;
+    $('btnMeasure').classList.toggle('on', on);
+    $('measure').hidden = !on;
+    if (on) { clearSelection(); clearMeasure(); }
+    else clearMeasure();
+    viewport.classList.toggle('measuring', on);
+  }
+  function exitMeasure() { if (measuring) setMeasuring(false); }
+
+  function clearMeasure() {
+    mPicks = [];
+    while (mGroup.children.length) {
+      const o = mGroup.children.pop();
+      if (o.geometry) o.geometry.dispose(); if (o.material) o.material.dispose();
+    }
+    mTags.forEach((t) => t.el.remove()); mTags.length = 0;
+    updateMeasureCard();
+    needsRender = true;
+  }
+
+  function setKind(k) {
+    mKind = k;
+    document.querySelectorAll('#mKind button').forEach((b) => b.classList.toggle('on', b.dataset.k === k));
+    updateMeasureCard();
+  }
+  document.querySelectorAll('#mKind button').forEach((b) => b.addEventListener('click', () => setKind(b.dataset.k)));
+  $('btnMeasure').addEventListener('click', () => setMeasuring(!measuring));
+  $('mExit').addEventListener('click', () => setMeasuring(false));
+  $('mClear').addEventListener('click', clearMeasure);
+  window.addEventListener('keydown', (e) => { if (e.key === 'Escape') exitMeasure(); });
+
+  // tamaño en mundo de un píxel de pantalla a la distancia de un punto
+  function worldPerPixel(p) {
+    const dist = camera.position.distanceTo(p);
+    return 2 * dist * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2) / Math.max(viewport.clientHeight, 1);
+  }
+
+  // --- Punto: con imán a las esquinas de la pieza tocada ---
+  function cornersOf(mesh) {
+    if (mesh.userData.corners) return mesh.userData.corners;
+    const eg = new THREE.EdgesGeometry(mesh.geometry, 25);
+    const a = eg.attributes.position.array, seen = new Map();
+    for (let i = 0; i < a.length; i += 3) {
+      const k = a[i].toFixed(4) + ',' + a[i + 1].toFixed(4) + ',' + a[i + 2].toFixed(4);
+      seen.set(k, (seen.get(k) || 0) + 1);
+    }
+    eg.dispose();
+    // un vértice donde terminan dos o más aristas vivas es una esquina
+    const out = [];
+    seen.forEach((n, k) => { if (n >= 2) out.push(k.split(',').map(Number)); });
+    mesh.userData.corners = out;
+    return out;
+  }
+  function snapPoint(hit) {
+    const p = hit.point.clone();
+    const tol = (wide.matches ? 24 : 18) * worldPerPixel(p);
+    let best = null, bestD = tol;
+    const v = new THREE.Vector3();
+    for (const c of cornersOf(hit.object)) {
+      v.set(c[0], c[1], c[2]).applyMatrix4(hit.object.matrixWorld);
+      const d = v.distanceTo(p);
+      if (d < bestD) { bestD = d; best = v.clone(); }
+    }
+    return { type: 'point', p: best || p, snapped: !!best };
+  }
+
+  // --- Eje: ajuste de cilindro sobre la cara B-rep tocada ---
+  function faceRange(mesh, tri) {
+    const faces = mesh.userData.faces;
+    if (!faces || !faces.length) return { key: 'all', first: 0, last: mesh.geometry.index.count / 3 - 1 };
+    let lo = 0, hi = faces.length - 1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1, f = faces[mid];
+      if (tri < f.first) hi = mid - 1; else if (tri > f.last) lo = mid + 1; else return { key: mid, first: f.first, last: f.last };
+    }
+    return null;
+  }
+
+  // autovalores y autovectores de una matriz simétrica 3x3 (Jacobi)
+  function eigSym3(m) {
+    const a = [[m[0], m[1], m[2]], [m[1], m[3], m[4]], [m[2], m[4], m[5]]];
+    const v = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+    for (let it = 0; it < 50; it++) {
+      let p = 0, q = 1;
+      if (Math.abs(a[0][2]) > Math.abs(a[p][q])) { p = 0; q = 2; }
+      if (Math.abs(a[1][2]) > Math.abs(a[p][q])) { p = 1; q = 2; }
+      if (Math.abs(a[p][q]) < 1e-12) break;
+      const th = 0.5 * Math.atan2(2 * a[p][q], a[q][q] - a[p][p]);
+      const c = Math.cos(th), s = Math.sin(th);
+      for (let k = 0; k < 3; k++) { const akp = a[k][p], akq = a[k][q]; a[k][p] = c * akp - s * akq; a[k][q] = s * akp + c * akq; }
+      for (let k = 0; k < 3; k++) { const apk = a[p][k], aqk = a[q][k]; a[p][k] = c * apk - s * aqk; a[q][k] = s * apk + c * aqk; }
+      for (let k = 0; k < 3; k++) { const vkp = v[k][p], vkq = v[k][q]; v[k][p] = c * vkp - s * vkq; v[k][q] = s * vkp + c * vkq; }
+    }
+    return [0, 1, 2].map((i) => ({ val: a[i][i], vec: new THREE.Vector3(v[0][i], v[1][i], v[2][i]) })).sort((x, y) => x.val - y.val);
+  }
+
+  function axisAt(hit) {
+    const mesh = hit.object, g = mesh.geometry;
+    const fr = faceRange(mesh, hit.faceIndex);
+    if (!fr) return null;
+    mesh.userData.axes = mesh.userData.axes || new Map();
+    if (mesh.userData.axes.has(fr.key)) return mesh.userData.axes.get(fr.key);
+    const idx = g.index.array, pos = g.attributes.position.array, nor = g.attributes.normal && g.attributes.normal.array;
+    const set = new Set();
+    for (let t = fr.first; t <= fr.last; t++) { set.add(idx[3 * t]); set.add(idx[3 * t + 1]); set.add(idx[3 * t + 2]); }
+    const ids = [...set];
+    let ax = null;
+    if (nor && ids.length >= 6) ax = fitCylinder(ids, pos, nor, mesh.matrixWorld);
+    mesh.userData.axes.set(fr.key, ax);
+    return ax;
+  }
+
+  function fitCylinder(ids, pos, nor, mw) {
+    const nm = new THREE.Matrix3().getNormalMatrix(mw);
+    const P = [], N = [];
+    const m = [0, 0, 0, 0, 0, 0];
+    for (const i of ids) {
+      const p = new THREE.Vector3(pos[3 * i], pos[3 * i + 1], pos[3 * i + 2]).applyMatrix4(mw);
+      const n = new THREE.Vector3(nor[3 * i], nor[3 * i + 1], nor[3 * i + 2]).applyMatrix3(nm).normalize();
+      P.push(p); N.push(n);
+      m[0] += n.x * n.x; m[1] += n.x * n.y; m[2] += n.x * n.z; m[3] += n.y * n.y; m[4] += n.y * n.z; m[5] += n.z * n.z;
+    }
+    const k = ids.length;
+    const e = eigSym3(m);
+    // cilindro: las normales son todas perpendiculares al eje (un autovalor ≈ 0) y no son todas iguales (no es un plano)
+    if (e[0].val / k > 0.01 || e[1].val / k < 0.03) return null;
+    const d = e[0].vec.normalize();
+    const u = new THREE.Vector3().crossVectors(d, Math.abs(d.x) < 0.9 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 1, 0)).normalize();
+    const w = new THREE.Vector3().crossVectors(d, u);
+    // círculo por mínimos cuadrados (Kåsa) en el plano perpendicular al eje, centrado para no perder precisión
+    let mx = 0, my = 0;
+    const xy = P.map((p) => { const x = p.dot(u), y = p.dot(w); mx += x; my += y; return [x, y]; });
+    mx /= k; my /= k;
+    let sxx = 0, sxy = 0, syy = 0, sx = 0, sy = 0, sxz = 0, syz = 0, sz = 0;
+    for (const [x0, y0] of xy) {
+      const x = x0 - mx, y = y0 - my, z = x * x + y * y;
+      sxx += x * x; sxy += x * y; syy += y * y; sx += x; sy += y; sxz += x * z; syz += y * z; sz += z;
+    }
+    // [sxx sxy sx; sxy syy sy; sx sy k] [D E F]' = -[sxz syz sz]'
+    const A = [[sxx, sxy, sx], [sxy, syy, sy], [sx, sy, k]], b = [-sxz, -syz, -sz];
+    const det = (M) => M[0][0] * (M[1][1] * M[2][2] - M[1][2] * M[2][1]) - M[0][1] * (M[1][0] * M[2][2] - M[1][2] * M[2][0]) + M[0][2] * (M[1][0] * M[2][1] - M[1][1] * M[2][0]);
+    const D0 = det(A);
+    if (Math.abs(D0) < 1e-12) return null;
+    const col = (c) => A.map((r, i) => r.map((v, j) => (j === c ? b[i] : v)));
+    const D = det(col(0)) / D0, E = det(col(1)) / D0, F = det(col(2)) / D0;
+    const cx = -D / 2, cy = -E / 2, r = Math.sqrt(Math.max(cx * cx + cy * cy - F, 0));
+    if (!(r > 0)) return null;
+    let err = 0, tmin = Infinity, tmax = -Infinity;
+    xy.forEach(([x0, y0], i) => {
+      const dd = Math.hypot(x0 - mx - cx, y0 - my - cy) - r; err += dd * dd;
+      const t = P[i].dot(d); if (t < tmin) tmin = t; if (t > tmax) tmax = t;
+    });
+    if (Math.sqrt(err / k) > 0.01 * r) return null;   // no es un cilindro (cono, esfera, superficie libre…)
+    const tm = (tmin + tmax) / 2;
+    const o = u.clone().multiplyScalar(cx + mx).addScaledVector(w, cy + my).addScaledVector(d, tm);
+    const half = Math.max((tmax - tmin) / 2, r * 0.5);
+    return { type: 'axis', o, d, r, a: o.clone().addScaledVector(d, -half * 1.25), b: o.clone().addScaledVector(d, half * 1.25) };
+  }
+
+  // --- Resultado ---
+  const fmtL = (v) => (Math.abs(v) >= 1000 ? v.toFixed(1) : v.toFixed(2));
+  function measureResult(A, B) {
+    if (A.type === 'point' && B.type === 'point') {
+      const dv = B.p.clone().sub(A.p);
+      return { val: dv.length(), title: 'Distancia', from: A.p, to: B.p,
+        sub: 'ΔX ' + fmtL(Math.abs(dv.x)) + ' · ΔY ' + fmtL(Math.abs(dv.y)) + ' · ΔZ ' + fmtL(Math.abs(dv.z)) + ' mm' };
+    }
+    if (A.type === 'axis' && B.type === 'axis') {
+      const cos = Math.min(1, Math.abs(A.d.dot(B.d)));
+      const ang = THREE.MathUtils.radToDeg(Math.acos(cos));
+      const diam = 'Ø ' + fmtL(2 * A.r) + ' y Ø ' + fmtL(2 * B.r) + ' mm';
+      if (ang < 0.5) {
+        const w0 = B.o.clone().sub(A.o);
+        const from = A.o.clone().addScaledVector(A.d, w0.dot(A.d));
+        return { val: from.distanceTo(B.o), title: 'Entre ejes (paralelos)', from, to: B.o.clone(), sub: diam };
+      }
+      // ejes que se cruzan o se cortan: distancia mínima entre las dos rectas
+      const w0 = A.o.clone().sub(B.o), a = 1, b = A.d.dot(B.d), c = 1, d = A.d.dot(w0), e = B.d.dot(w0);
+      const den = a * c - b * b;
+      const s = (b * e - c * d) / den, t = (a * e - b * d) / den;
+      const from = A.o.clone().addScaledVector(A.d, s), to = B.o.clone().addScaledVector(B.d, t);
+      const dist = from.distanceTo(to);
+      return { val: dist, title: dist < 0.005 ? 'Ejes que se cortan' : 'Entre ejes (mínima)', from, to,
+        sub: 'Ángulo ' + ang.toFixed(1) + '° · ' + diam };
+    }
+    const P = A.type === 'point' ? A : B, X = A.type === 'axis' ? A : B;
+    const foot = X.o.clone().addScaledVector(X.d, P.p.clone().sub(X.o).dot(X.d));
+    return { val: P.p.distanceTo(foot), title: 'Punto a eje', from: P.p, to: foot, sub: 'Eje Ø ' + fmtL(2 * X.r) + ' mm' };
+  }
+
+  function addTag(p, text, cls) {
+    const el = document.createElement('div');
+    el.className = 'm-tag' + (cls ? ' ' + cls : ''); el.textContent = text;
+    viewport.appendChild(el);
+    mTags.push({ el, p: p.clone() });
+  }
+  function placeTags() {
+    if (!mTags.length) return;
+    const w = viewport.clientWidth, h = viewport.clientHeight, v = new THREE.Vector3();
+    for (const t of mTags) {
+      v.copy(t.p).project(camera);
+      const vis = v.z < 1 && v.z > -1;
+      t.el.style.display = vis ? '' : 'none';
+      if (vis) t.el.style.transform = 'translate(' + ((v.x + 1) / 2 * w) + 'px,' + ((1 - v.y) / 2 * h) + 'px) translate(-50%, -130%)';
+    }
+  }
+
+  function drawMeasure() {
+    while (mGroup.children.length) { const o = mGroup.children.pop(); o.geometry.dispose(); o.material.dispose(); }
+    mTags.forEach((t) => t.el.remove()); mTags.length = 0;
+    const hi = new THREE.Color(cssVar('--hi')), ac = new THREE.Color(cssVar('--accent'));
+    const line = (a, b, color, dashed) => {
+      const g = new THREE.BufferGeometry().setFromPoints([a, b]);
+      const mat = dashed
+        ? new THREE.LineDashedMaterial({ color, dashSize: a.distanceTo(b) / 24, gapSize: a.distanceTo(b) / 36, depthTest: false, transparent: true })
+        : new THREE.LineBasicMaterial({ color, depthTest: false, transparent: true });
+      const l = new THREE.Line(g, mat); if (dashed) l.computeLineDistances();
+      l.renderOrder = 10; mGroup.add(l);
+    };
+    const dots = [];
+    const r = mPicks.length === 2 ? measureResult(mPicks[0], mPicks[1]) : null;
+    mPicks.forEach((k) => {
+      if (k.type === 'point') { dots.push(k.p); return; }
+      line(k.a, k.b, ac, true);
+      if (!r) dots.push(k.o);
+      // la etiqueta Ø va en la punta del eje más alejada de la medida, para no tapar los puntos
+      const mid = r ? r.from.clone().add(r.to).multiplyScalar(0.5) : k.o;
+      addTag(k.a.distanceTo(mid) > k.b.distanceTo(mid) ? k.a : k.b, 'Ø ' + fmtL(2 * k.r), 'axis');
+    });
+    if (r) {
+      line(r.from, r.to, hi, false);
+      dots.push(r.from, r.to);
+      addTag(r.from.clone().add(r.to).multiplyScalar(0.5), fmtL(r.val) + ' mm', 'main');
+    }
+    if (dots.length) {
+      const g = new THREE.BufferGeometry().setFromPoints(dots);
+      const pts = new THREE.Points(g, new THREE.PointsMaterial({ color: hi, size: wide.matches ? 18 : 14, sizeAttenuation: false, map: dotTex, alphaTest: 0.5, depthTest: false, transparent: true }));
+      pts.renderOrder = 11; mGroup.add(pts);
+    }
+    needsRender = true;
+  }
+
+  function updateMeasureCard() {
+    const n = mPicks.length;
+    const what = mKind === 'axis' ? 'la pared de un agujero o eje' : 'un punto';
+    $('mClear').disabled = !n;
+    if (n === 2) {
+      const r = measureResult(mPicks[0], mPicks[1]);
+      $('mTitle').textContent = r.title;
+      $('mVal').textContent = fmtL(r.val) + ' mm';
+      $('mSub').textContent = r.sub;
+      $('mHint').textContent = 'Tocá de nuevo para empezar otra medida';
+    } else {
+      $('mTitle').textContent = n ? (mPicks[0].type === 'axis' ? 'Eje Ø ' + fmtL(2 * mPicks[0].r) + ' mm' : 'Primer punto' + (mPicks[0].snapped ? ' (esquina)' : '')) : 'Medir';
+      $('mVal').textContent = '';
+      $('mSub').textContent = '';
+      $('mHint').textContent = (n ? 'Ahora tocá ' : 'Tocá ') + what +
+        (n ? '' : (mKind === 'axis' ? '. Elegí “Punto” o “Eje” para cada toque: se pueden combinar.' : ' (se pega a las esquinas cercanas).'));
+    }
+  }
+
+  function measureTap(hit) {
+    if (!hit) return;
+    let k;
+    if (mKind === 'axis') {
+      k = axisAt(hit);
+      if (!k) { toast('Ahí no hay una cara cilíndrica. Tocá la pared de un agujero o de un eje.'); return; }
+    } else k = snapPoint(hit);
+    if (mPicks.length >= 2) mPicks = [];
+    mPicks.push(k);
+    drawMeasure();
+    updateMeasureCard();
+  }
+  updateMeasureCard();
+
+  // Solo para pruebas automáticas (?prueba): convierte un punto 3D del modelo a coordenadas de pantalla.
+  if (/[?&]prueba(&|$)/.test(location.search)) window.__visor = {
+    screen(x, y, z) {
+      const v = new THREE.Vector3(x, y, z).project(camera), r = renderer.domElement.getBoundingClientRect();
+      return { x: r.left + (v.x + 1) / 2 * r.width, y: r.top + (1 - v.y) / 2 * r.height };
+    }
+  };
 
   function paint(obj, on) {
     if (on && !$('palette').hidden) on = false;
@@ -819,13 +1209,13 @@ label.tool input { position: absolute; inset: 0; width: 100%; height: 100%; opac
     clearSelection(true);
     selected = { obj };
     paint(obj, true);
+    // abrir los padres en el árbol, de la raíz hacia abajo
+    const chain = [];
+    for (let p = obj.parent; p && p !== model.parent; p = p.parent) chain.unshift(p);
+    chain.forEach((p) => { const r = rowFor.get(p); if (r) setOpen(r, true); });
     const row = rowFor.get(obj);
     if (row) {
       row.classList.add('sel');
-      // abrir los padres en el árbol
-      for (let p = obj.parent; p && p !== model.parent; p = p.parent) {
-        const r = rowFor.get(p); if (r) setOpen(r, true);
-      }
       if (!fromTree) {
         // desplazar solo la lista, nunca la página
         const tree = $('tree');
@@ -987,12 +1377,14 @@ label.tool input { position: absolute; inset: 0; width: 100%; height: 100%; opac
 
     const kids = document.createElement('div');
     kids.className = 'kids';
-    kids.hidden = !open;
-    kidsObjs.forEach((c) => kids.appendChild(treeItem(c, depth + 1, false)));
+    kids.hidden = true;
     if (kidsObjs.length) wrap.append(kids);
 
     row._obj = obj; row._kids = kids; row._caret = caret; row._eye = eye;
+    row._depth = depth; row._kidsObjs = kidsObjs; row._built = false;
     rowFor.set(obj, row);
+    syncRow(row, obj);
+    if (open) setOpen(row, true);
 
     caret.addEventListener('click', () => setOpen(row, kids.hidden));
     eye.addEventListener('click', () => setVisible(obj, !obj.visible));
@@ -1001,20 +1393,29 @@ label.tool input { position: absolute; inset: 0; width: 100%; height: 100%; opac
   }
 
   function setOpen(row, open) {
-    if (!row._kids) return;
+    if (!row._kids || !row._kidsObjs.length) return;
+    if (open && !row._built) {
+      // ensambles grandes: solo se crean las filas que se ven
+      row._built = true;
+      const frag = document.createDocumentFragment();
+      row._kidsObjs.forEach((c) => frag.appendChild(treeItem(c, row._depth + 1, false)));
+      row._kids.appendChild(frag);
+    }
     row._kids.hidden = !open;
     row._caret.classList.toggle('closed', !open);
   }
 
-  function countMeshes(obj) { let n = 0; obj.traverse((o) => { if (o.isMesh) n++; }); return n; }
-
-  function syncTree() {
-    rowFor.forEach((row, obj) => {
-      const shown = isShown(obj);
-      row.classList.toggle('off', !shown);
-      row._eye.innerHTML = obj.visible ? EYE_ON : EYE_OFF;
-    });
+  function countMeshes(obj) {
+    if (obj.userData.nMeshes == null) { let n = 0; obj.traverse((o) => { if (o.isMesh) n++; }); obj.userData.nMeshes = n; }
+    return obj.userData.nMeshes;
   }
+
+  function syncRow(row, obj) {
+    row.classList.toggle('off', !isShown(obj));
+    const v = obj.visible;
+    if (row._eyeState !== v) { row._eye.innerHTML = v ? EYE_ON : EYE_OFF; row._eyeState = v; }
+  }
+  function syncTree() { rowFor.forEach(syncRow); }
 
   // ---------- Hoja (celular) / panel lateral (tablet) ----------
   // En pantallas grandes el árbol y los archivos van en un panel fijo al costado (horizontal)
@@ -1056,9 +1457,11 @@ label.tool input { position: absolute; inset: 0; width: 100%; height: 100%; opac
   $('scrim').addEventListener('click', closeSheet);
 
   // ---------- Biblioteca de archivos (IndexedDB, queda en este dispositivo) ----------
-  // Dos almacenes: "archivos" con los datos chicos (nombre, tamaño, colores) para listar rápido,
-  // y "datos" con el STEP comprimido, que solo se lee al abrir.
-  let current = { name: null, docId: null, bytes: null };
+  // Tres almacenes: "archivos" con los datos chicos (nombre, tamaño, colores) para listar rápido,
+  // "datos" con el STEP comprimido, y "mallas" con la geometría ya triangulada: al reabrir un
+  // archivo guardado no hace falta volver a pasar por OpenCascade (es lo que más tarda).
+  const MALLA_V = 1;   // subir si cambian los parámetros del lector, para que se vuelva a triangular
+  let current = { name: null, docId: null, bytes: null, result: null };
   let fileDocs = [];
   let libOk = false;
   const fmtMB = (b) => b >= 1073741824 ? (b / 1073741824).toFixed(1) + ' GB' : b >= 1048576 ? (b / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(b / 1024)) + ' KB';
@@ -1070,10 +1473,10 @@ label.tool input { position: absolute; inset: 0; width: 100%; height: 100%; opac
     const done = (tx) => new Promise((res, rej) => { tx.oncomplete = res; tx.onerror = () => rej(tx.error); tx.onabort = () => rej(tx.error || new Error('cancelado')); });
     function open() {
       if (!dbp) dbp = new Promise((res, rej) => {
-        const r = indexedDB.open('visor-ensambles', 1);
+        const r = indexedDB.open('visor-ensambles', 2);
         r.onupgradeneeded = () => {
-          r.result.createObjectStore('archivos', { keyPath: 'id' });
-          r.result.createObjectStore('datos', { keyPath: 'id' });
+          const d = r.result;
+          for (const n of ['archivos', 'datos', 'mallas']) if (!d.objectStoreNames.contains(n)) d.createObjectStore(n, { keyPath: 'id' });
         };
         r.onsuccess = () => {
           const d = r.result;
@@ -1099,6 +1502,17 @@ label.tool input { position: absolute; inset: 0; width: 100%; height: 100%; opac
         tx.objectStore('archivos').put(meta);
         await done(tx);
       },
+      async mesh(id) {
+        const d = await open();
+        const r = await req(d.transaction('mallas').objectStore('mallas').get(id));
+        return r && r.v === MALLA_V ? r.result : null;
+      },
+      async putMesh(id, result) {
+        const d = await open();
+        const tx = d.transaction('mallas', 'readwrite');
+        tx.objectStore('mallas').put({ id, v: MALLA_V, result: { success: true, root: result.root, meshes: result.meshes } });
+        await done(tx);
+      },
       async data(id) {
         const d = await open();
         const r = await req(d.transaction('datos').objectStore('datos').get(id));
@@ -1114,9 +1528,10 @@ label.tool input { position: absolute; inset: 0; width: 100%; height: 100%; opac
       },
       async remove(id) {
         const d = await open();
-        const tx = d.transaction(['archivos', 'datos'], 'readwrite');
+        const tx = d.transaction(['archivos', 'datos', 'mallas'], 'readwrite');
         tx.objectStore('archivos').delete(id);
         tx.objectStore('datos').delete(id);
+        tx.objectStore('mallas').delete(id);
         await done(tx);
       }
     };
@@ -1177,6 +1592,8 @@ label.tool input { position: absolute; inset: 0; width: 100%; height: 100%; opac
         formato, creado: new Date().toISOString(), colores: collectColors()
       }, data);
       current.docId = id; current.bytes = null;
+      // la malla se guarda aparte: si no entra por espacio, el archivo igual queda guardado
+      if (current.result) lib.putMesh(id, current.result).catch(() => {});
       updateSaveBtn();
       await reloadFiles(); changed();
       toast('Guardado en Archivos');
@@ -1189,6 +1606,14 @@ label.tool input { position: absolute; inset: 0; width: 100%; height: 100%; opac
     autoClose();
     setStatus('Abriendo ' + d.nombre, 'Leyendo desde los archivos guardados…');
     try {
+      const t0 = performance.now();
+      const cached = await lib.mesh(d.id).catch(() => null);
+      if (cached && okResult(cached)) {
+        beginLoad(d.nombre, 'Guardado', null, { docId: d.id });
+        showResult(cached, { colors: d.colores || {} });
+        console.info('[visor] ' + d.nombre + ': abierto desde la malla guardada en ' + Math.round(performance.now() - t0) + ' ms');
+        return;
+      }
       const data = await lib.data(d.id);
       if (!data) throw new Error('no se encontró el contenido guardado');
       const buf = await unpack(data, d.formato);
@@ -1295,7 +1720,7 @@ label.tool input { position: absolute; inset: 0; width: 100%; height: 100%; opac
     }
   });
 
-  (async () => {
+  const libReady = (async () => {
     if (!window.indexedDB) return;
     try { await lib.open(); } catch (_) { return; }
     libOk = true;
@@ -1321,25 +1746,28 @@ label.tool input { position: absolute; inset: 0; width: 100%; height: 100%; opac
   window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', themeChanged);
 
   placePick();
-  if (wide.matches) openSheet('sheet');
 
   // ---------- App instalable y sin internet ----------
   if ('serviceWorker' in navigator && location.protocol !== 'file:') {
     window.addEventListener('load', () => { navigator.serviceWorker.register('sw.js').catch(() => {}); });
   }
 
-  // ---------- Ejemplo inicial ----------
-  fetch('ejemplo/as1.stp')
-    .then((r) => { if (!r.ok) throw new Error(r.status); return r.arrayBuffer(); })
-    .then((buf) => {
-      if (model) return; // el usuario ya abrió un archivo
-      loadBuffer(buf, 'as1.stp', 'Ejemplo', 'AS1 · placa con soportes');
-    })
-    .catch(() => {
-      $('fileTag').textContent = 'Visor STEP';
-      $('fileName').textContent = 'Abrí un ensamble';
-      showError('Abrí un ensamble', 'Tocá “Abrir STEP” y elegí un .step o .stp exportado desde SolidWorks.');
-    });
+  // ---------- Pantalla de inicio ----------
+  function showStart() {
+    $('fileTag').textContent = 'Visor STEP';
+    $('fileName').textContent = 'Abrí un ensamble';
+    $('status').hidden = false;
+    $('statusCard').classList.remove('err');
+    $('statusBar').hidden = true;
+    $('statusTitle').textContent = 'Abrí un ensamble';
+    $('statusText').textContent = 'Tocá “Abrir STEP” y elegí un .step o .stp exportado desde SolidWorks' +
+      (fileDocs.length ? ', o abrí uno de tus archivos guardados.' : '.');
+    $('statusAction').hidden = !fileDocs.length;
+  }
+  $('statusAction').addEventListener('click', () => openSheet('filesSheet'));
+  // mientras tanto el lector se descarga y compila en segundo plano (getWorker arriba)
+  libReady.then(() => { if (!model && !current.name) { showStart(); if (wide.matches && fileDocs.length) openSheet('filesSheet'); } });
+  showStart();
 })();
 </script>
 
