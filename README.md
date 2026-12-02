@@ -10,6 +10,7 @@ y, una vez abierta con internet, funciona sin conexión.
 |---|---|
 | `index.html` | La aplicación completa (HTML + CSS + JS). |
 | `lector.js` | Web Worker que lee STEP/IGES/BREP con OpenCascade sin trabar la pantalla. |
+| `partir.js` | Web Worker que divide un STEP de ensamble grande en un STEP por pieza (ver “Ensambles grandes”). |
 | `occt-import-js.js` / `.wasm` | Lector de OpenCascade en WebAssembly (npm `occt-import-js` 0.0.23, ~7 MB). |
 | `vendor/` | three.js r128, OrbitControls y las fuentes (Barlow, JetBrains Mono), locales para andar sin internet. |
 | `manifest.webmanifest`, `icons/` | Datos e íconos para instalar la app (pantalla completa, orientación libre). |
@@ -42,6 +43,14 @@ y, una vez abierta con internet, funciona sin conexión.
   pantalla de inicio ofrece abrir un STEP o los archivos guardados.
 - Rendimiento: el lector entrega la geometría en arrays tipados transferidos sin copiar (menos memoria
   y menos espera en ensambles grandes), índices de 16 bits cuando alcanza, y solo se dibuja cuando algo cambia.
+- **Ensambles grandes** (STEP de más de 4 MB): se leen pieza por pieza. OpenCascade en el navegador
+  tiene como máximo 2 GB de memoria y un ensamble general leído de una vez los supera (las piezas
+  salían vacías). `partir.js` separa cada pieza distinta en un STEP chico con sus colores, se leen de a
+  una (las repetidas una sola vez) y se ubican con las posiciones del ensamble. Ejemplo: un STEP de
+  83 MB con 516 sólidos pasa de no abrir a ~1,5 min en la PC, con ~530 MB de memoria.
+  Si una pieza tarda más de 2,5 min (roscas modeladas, cortes de revolución muy complejos) se saltea,
+  se avisa y queda marcada “no se pudo leer” en el árbol. En SolidWorks conviene usar rosca
+  cosmética en vez de rosca modelada.
 - Diseño: en tablet horizontal el árbol/archivos y la ficha de la pieza van en un panel fijo a la derecha;
   en vertical, en una franja abajo. En el celular siguen siendo hojas que suben desde abajo.
 
@@ -72,7 +81,7 @@ Con `?prueba` al final de la dirección se expone `window.__visor` para pruebas 
 
 ### Actualizar la app ya publicada
 
-Subí los archivos cambiados y **cambiá `VERSION` en `sw.js`** (hoy es `visor-v2`; la próxima, `visor-v3`). La tablet baja la
+Subí los archivos cambiados y **cambiá `VERSION` en `sw.js`** (hoy es `visor-v3`; la próxima, `visor-v4`). La tablet baja la
 versión nueva la próxima vez que abra la app con internet y la usa a partir de la apertura siguiente.
 
 ## Instalar en la tablet (Chrome en Android)

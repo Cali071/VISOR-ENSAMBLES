@@ -610,7 +610,7 @@ label.tool input { position: absolute; inset: 0; width: 100%; height: 100%; opac
       const d = ev.data;
       if (d.stage === 'ready') return;
       const p = pending.get(d.id);
-      if (d.stage === 'parsing') { setStatus('Leyendo geometría', 'Triangulando las superficies del archivo. En ensambles grandes puede tardar.'); return; }
+      if (d.stage === 'parsing') { if (!p || !p.quiet) setStatus('Leyendo geometría', 'Triangulando las superficies del archivo. En ensambles grandes puede tardar.'); return; }
       if (!p) { if (d.stage === 'error') showError('No se pudo iniciar el lector', d.message); return; }
       pending.delete(d.id);
       d.stage === 'done' ? p.resolve(d.result) : p.reject(new Error(d.message));
@@ -620,12 +620,98 @@ label.tool input { position: absolute; inset: 0; width: 100%; height: 100%; opac
   }
   getWorker();
 
-  function readCad(buffer, format) {
+  // timeoutMs: si OpenCascade se traba con una pieza, se descarta el lector y se arranca otro
+  function readCad(buffer, format, timeoutMs, quiet) {
     return new Promise((resolve, reject) => {
       const id = ++reqId;
-      pending.set(id, { resolve, reject });
+      let timer = 0;
+      const end = (fn) => (v) => { clearTimeout(timer); fn(v); };
+      pending.set(id, { resolve: end(resolve), reject: end(reject), quiet });
       getWorker().postMessage({ id, format, buffer }, [buffer]);
+      if (timeoutMs) timer = setTimeout(() => {
+        pending.delete(id);
+        worker.terminate(); worker = null;
+        reject(Object.assign(new Error('tardó demasiado'), { timeout: true }));
+      }, timeoutMs);
     });
+  }
+
+  // ---------- Ensambles grandes: pieza por pieza ----------
+  // OpenCascade (WebAssembly) tiene 2 GB como máximo. Un ensamble grande leído de una vez los
+  // supera y devuelve las piezas vacías. partir.js lo divide en un STEP por pieza distinta, se leen
+  // de a una (las repetidas, una sola vez) y se ubican con las posiciones del ensamble.
+  const SPLIT_MIN = 4 * 1048576;     // desde este tamaño se lee pieza por pieza
+  const PART_TIMEOUT = 150000;       // una pieza que tarda más que esto se saltea (roscas modeladas, etc.)
+
+  function splitStep(buffer) {
+    return new Promise((resolve) => {
+      const w = new Worker('partir.js');
+      w.onmessage = (ev) => { w.terminate(); resolve(ev.data); };
+      w.onerror = (e) => { w.terminate(); resolve({ ok: false, motivo: e.message }); };
+      w.postMessage({ buffer });
+    });
+  }
+
+  async function readByParts(split, label) {
+    const res = new Map(), failed = [];
+    const N = split.parts.length;
+    for (let i = 0; i < N; i++) {
+      const p = split.parts[i];
+      setStatus('Leyendo ' + label, 'Pieza ' + (i + 1) + ' de ' + N + ' · ' + p.name);
+      try {
+        const r = await readCad(p.bytes.buffer, 'step', PART_TIMEOUT, true);
+        if (r && r.success && r.meshes) res.set(p.key, r); else failed.push(p.name);
+      } catch (e) {
+        failed.push(p.name);
+        console.warn('[visor] pieza ' + p.name + ': ' + e.message);
+      }
+      p.bytes = null;
+    }
+    return { result: assemble(split.tree, res), failed };
+  }
+
+  // Pone cada instancia en su lugar. Las piezas en el origen usan los mismos arrays; las demás,
+  // una copia transformada (así todo lo demás —medir, guardar, elegir— no cambia).
+  function assemble(tree, res) {
+    const meshes = [];
+    const used = new Set();
+    const isId = (M) => M.every((v, i) => Math.abs(v - (i % 5 === 0 ? 1 : 0)) < 1e-12);
+    function bake(m, M) {
+      const pos = m.attributes.position.array, nor = m.attributes.normal && m.attributes.normal.array;
+      if (isId(M) && !used.has(pos)) { used.add(pos); return m; }
+      const P = new Float32Array(pos.length), N = nor ? new Float32Array(nor.length) : null;
+      for (let i = 0; i < pos.length; i += 3) {
+        const x = pos[i], y = pos[i + 1], z = pos[i + 2];
+        P[i] = M[0] * x + M[4] * y + M[8] * z + M[12];
+        P[i + 1] = M[1] * x + M[5] * y + M[9] * z + M[13];
+        P[i + 2] = M[2] * x + M[6] * y + M[10] * z + M[14];
+        if (N) {
+          const a = nor[i], b = nor[i + 1], c = nor[i + 2];
+          N[i] = M[0] * a + M[4] * b + M[8] * c;
+          N[i + 1] = M[1] * a + M[5] * b + M[9] * c;
+          N[i + 2] = M[2] * a + M[6] * b + M[10] * c;
+        }
+      }
+      const out = { name: m.name, color: m.color, brep_faces: m.brep_faces, attributes: { position: { array: P } }, index: m.index };
+      if (N) out.attributes.normal = { array: N };
+      return out;
+    }
+    function nodeOf(nd) {
+      const out = { name: nd.name, meshes: [], children: [] };
+      const r = nd.part ? res.get(nd.part) : null;
+      if (r) {
+        r.meshes.forEach((m) => {
+          const b = bake(m, nd.m);
+          // pieza de un solo cuerpo: se la reconoce por el nombre de la pieza, no por la operación
+          if (r.meshes.length === 1 && b === m) m.name = nd.name;
+          else if (r.meshes.length === 1) b.name = nd.name;
+          out.meshes.push(meshes.push(b) - 1);
+        });
+      } else if (nd.part) out.name += ' · no se pudo leer';
+      out.children = nd.children.map(nodeOf);
+      return out;
+    }
+    return { success: true, root: nodeOf(tree), meshes };
   }
 
   // ---------- Estados ----------
@@ -688,9 +774,26 @@ label.tool input { position: absolute; inset: 0; width: 100%; height: 100%; opac
     setStatus('Leyendo ' + (label || name), 'Abriendo el archivo…');
     try {
       const t0 = performance.now();
-      const result = await readCad(buffer, fmt);
+      let result = null, failed = [];
+      if (fmt === 'step' && buffer.byteLength >= SPLIT_MIN) {
+        setStatus('Leyendo ' + (label || name), 'Separando las piezas del ensamble…');
+        const split = await splitStep(buffer);
+        if (split.ok) {
+          ({ result, failed } = await readByParts(split, label || name));
+          console.info('[visor] ' + name + ': ' + split.parts.length + ' piezas distintas' + (failed.length ? ', sin leer: ' + failed.join(', ') : ''));
+        } else {
+          console.info('[visor] ' + name + ': se lee entero (' + split.motivo + ')');
+          buffer = split.buffer;
+        }
+      }
+      if (!result) result = await readCad(buffer, fmt);
       if (!okResult(result)) return failLoad('No se pudo leer el archivo', 'El archivo no tiene sólidos o está dañado. Probá exportarlo de nuevo desde SolidWorks como STEP AP214.');
+      // OpenCascade puede quedarse sin memoria al triangular y devolver las piezas vacías
+      if (!result.meshes.some((m) => m.index && m.index.array && m.index.array.length)) {
+        return failLoad('No se pudo dibujar el modelo', 'Se leyeron ' + result.meshes.length + ' sólidos pero el lector se quedó sin memoria al triangularlos (el límite es 2 GB). Suele pasar con roscas modeladas o cortes de revolución/barrido muy complejos: suprimilos o simplificalos en SolidWorks antes de exportar el STEP.');
+      }
       showResult(result, opts);
+      if (failed.length) toast((failed.length === 1 ? 'No se pudo leer 1 pieza: ' : 'No se pudieron leer ' + failed.length + ' piezas: ') + failed.slice(0, 3).join(', ') + (failed.length > 3 ? '…' : '') + '. Tardaba demasiado; queda marcada en el árbol.', 9000);
       console.info('[visor] ' + name + ': leído y triangulado en ' + Math.round(performance.now() - t0) + ' ms');
       // archivo guardado sin malla en caché (guardado con la versión anterior): se agrega ahora
       if (opts.docId && libOk) lib.putMesh(opts.docId, result).catch(() => {});
@@ -1546,9 +1649,9 @@ label.tool input { position: absolute; inset: 0; width: 100%; height: 100%; opac
   }
   if (bc) bc.onmessage = reloadFiles;
 
-  function toast(msg) {
+  function toast(msg, ms) {
     const t = $('toast'); t.textContent = msg; t.hidden = false;
-    clearTimeout(toast._t); toast._t = setTimeout(() => { t.hidden = true; }, 2600);
+    clearTimeout(toast._t); toast._t = setTimeout(() => { t.hidden = true; }, ms || 2600);
   }
 
   function updateSaveBtn() {
