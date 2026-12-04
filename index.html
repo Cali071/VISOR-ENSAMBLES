@@ -640,7 +640,7 @@ label.tool input { position: absolute; inset: 0; width: 100%; height: 100%; opac
   // OpenCascade (WebAssembly) tiene 2 GB como máximo. Un ensamble grande leído de una vez los
   // supera y devuelve las piezas vacías. partir.js lo divide en un STEP por pieza distinta, se leen
   // de a una (las repetidas, una sola vez) y se ubican con las posiciones del ensamble.
-  const SPLIT_MIN = 4 * 1048576;     // desde este tamaño se lee pieza por pieza
+  const SPLIT_MIN = 4 * 1048576;     // desde este tamaño se lee pieza por pieza (más chicos, solo si tienen roscas)
   const PART_TIMEOUT = 150000;       // una pieza que tarda más que esto se saltea (roscas modeladas, etc.)
 
   function splitStep(buffer) {
@@ -648,7 +648,7 @@ label.tool input { position: absolute; inset: 0; width: 100%; height: 100%; opac
       const w = new Worker('partir.js');
       w.onmessage = (ev) => { w.terminate(); resolve(ev.data); };
       w.onerror = (e) => { w.terminate(); resolve({ ok: false, motivo: e.message }); };
-      w.postMessage({ buffer });
+      w.postMessage({ buffer, minSize: SPLIT_MIN }, [buffer]);
     });
   }
 
@@ -660,7 +660,8 @@ label.tool input { position: absolute; inset: 0; width: 100%; height: 100%; opac
       setStatus('Leyendo ' + label, 'Pieza ' + (i + 1) + ' de ' + N + ' · ' + p.name);
       try {
         const r = await readCad(p.bytes.buffer, 'step', PART_TIMEOUT, true);
-        if (r && r.success && r.meshes) res.set(p.key, r); else failed.push(p.name);
+        if (r && r.success && r.meshes) { if (p.threads && p.threads.length) addThreads(r, p.threads); res.set(p.key, r); }
+        else failed.push(p.name);
       } catch (e) {
         failed.push(p.name);
         console.warn('[visor] pieza ' + p.name + ': ' + e.message);
@@ -668,6 +669,67 @@ label.tool input { position: absolute; inset: 0; width: 100%; height: 100%; opac
       p.bytes = null;
     }
     return { result: assemble(split.tree, res), failed };
+  }
+
+  // Roscas modeladas: partir.js sacó esas caras (OpenCascade tardaba minutos en triangularlas) y
+  // acá se dibujan como cilindro con el diámetro mayor: macizo con tapas si es exterior (perno),
+  // solo la pared si es interior (tuerca, agujero roscado). Van dentro de la malla de la pieza como
+  // una cara más, así se puede tocar y medir su Ø.
+  function cylinderMesh(c) {
+    const N = c.r < 4 ? 24 : c.r < 30 ? 48 : 72;
+    const z = c.z, a = Math.abs(z[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
+    const x = [z[1] * a[2] - z[2] * a[1], z[2] * a[0] - z[0] * a[2], z[0] * a[1] - z[1] * a[0]];
+    const lx = Math.hypot(x[0], x[1], x[2]); x[0] /= lx; x[1] /= lx; x[2] /= lx;
+    const y = [z[1] * x[2] - z[2] * x[1], z[2] * x[0] - z[0] * x[2], z[0] * x[1] - z[1] * x[0]];
+    const P = [], Nn = [], I = [], faces = [];
+    const at = (t, ang, rr) => [0, 1, 2].map((k) => c.o[k] + z[k] * t + (x[k] * Math.cos(ang) + y[k] * Math.sin(ang)) * rr);
+    const s = c.inner ? -1 : 1;
+    // pared
+    for (let i = 0; i <= N; i++) {
+      const ang = i / N * 2 * Math.PI, n = [0, 1, 2].map((k) => s * (x[k] * Math.cos(ang) + y[k] * Math.sin(ang)));
+      P.push(...at(c.t0, ang, c.r), ...at(c.t1, ang, c.r)); Nn.push(...n, ...n);
+    }
+    for (let i = 0; i < N; i++) { const q = 2 * i; I.push(q, q + 2, q + 1, q + 1, q + 2, q + 3); }
+    faces.push(N * 2);
+    if (!c.inner) for (const [t, d] of [[c.t0, -1], [c.t1, 1]]) {
+      // tapas
+      const base = P.length / 3, n = z.map((v) => v * d);
+      P.push(...at(t, 0, 0)); Nn.push(...n);
+      for (let i = 0; i <= N; i++) { P.push(...at(t, i / N * 2 * Math.PI, c.r)); Nn.push(...n); }
+      for (let i = 0; i < N; i++) d > 0 ? I.push(base, base + 1 + i, base + 2 + i) : I.push(base, base + 2 + i, base + 1 + i);
+      faces.push(N);
+    }
+    return { P, N: Nn, I, faces };
+  }
+  function addThreads(r, cyls) {
+    const centerOf = (m) => {
+      const p = m.attributes.position.array; let mn = [1e300, 1e300, 1e300], mx = [-1e300, -1e300, -1e300];
+      for (let i = 0; i < p.length; i += 3) for (let k = 0; k < 3; k++) { const v = p[i + k]; if (v < mn[k]) mn[k] = v; if (v > mx[k]) mx[k] = v; }
+      return mn.map((v, k) => (v + mx[k]) / 2);
+    };
+    const centers = r.meshes.map((m) => m.attributes.position.array.length ? centerOf(m) : null);
+    for (const c of cyls) {
+      const g = cylinderMesh(c);
+      const mid = [0, 1, 2].map((k) => c.o[k] + c.z[k] * (c.t0 + c.t1) / 2);
+      // va en el sólido más cercano (el que tenía la rosca)
+      let mi = -1, bd = Infinity;
+      centers.forEach((ct, i) => { if (!ct) return; const d = Math.hypot(ct[0] - mid[0], ct[1] - mid[1], ct[2] - mid[2]); if (d < bd) { bd = d; mi = i; } });
+      if (mi < 0) { r.meshes.push({ name: 'Rosca', color: null, brep_faces: [], attributes: { position: { array: new Float32Array(0) }, normal: { array: new Float32Array(0) } }, index: { array: new Uint16Array(0) } }); mi = r.meshes.length - 1; centers.push(mid); }
+      const m = r.meshes[mi];
+      const pos = m.attributes.position.array, nor = m.attributes.normal ? m.attributes.normal.array : null, idx = m.index.array;
+      const nv = pos.length / 3, nt = idx.length / 3;
+      const P = new Float32Array(pos.length + g.P.length); P.set(pos); P.set(g.P, pos.length);
+      const total = nv + g.P.length / 3;
+      const I = new (total > 65535 ? Uint32Array : Uint16Array)(idx.length + g.I.length); I.set(idx);
+      for (let i = 0; i < g.I.length; i++) I[idx.length + i] = g.I[i] + nv;
+      m.attributes.position.array = P;
+      if (nor) { const Nn = new Float32Array(nor.length + g.N.length); Nn.set(nor); Nn.set(g.N, nor.length); m.attributes.normal.array = Nn; }
+      m.index.array = I;
+      const bf = m.brep_faces ? m.brep_faces.slice() : [];
+      let first = nt;
+      for (const n of g.faces) { bf.push({ first, last: first + n - 1, color: null, rosca: true }); first += n; }
+      m.brep_faces = bf;
+    }
   }
 
   // Pone cada instancia en su lugar. Las piezas en el origen usan los mismos arrays; las demás,
@@ -775,14 +837,14 @@ label.tool input { position: absolute; inset: 0; width: 100%; height: 100%; opac
     try {
       const t0 = performance.now();
       let result = null, failed = [];
-      if (fmt === 'step' && buffer.byteLength >= SPLIT_MIN) {
-        setStatus('Leyendo ' + (label || name), 'Separando las piezas del ensamble…');
+      if (fmt === 'step') {
+        if (buffer.byteLength >= SPLIT_MIN) setStatus('Leyendo ' + (label || name), 'Separando las piezas del ensamble…');
         const split = await splitStep(buffer);
         if (split.ok) {
           ({ result, failed } = await readByParts(split, label || name));
-          console.info('[visor] ' + name + ': ' + split.parts.length + ' piezas distintas' + (failed.length ? ', sin leer: ' + failed.join(', ') : ''));
+          console.info('[visor] ' + name + ': ' + split.parts.length + ' piezas distintas' + (split.threadCount ? ', ' + split.threadCount + ' roscas simplificadas' : '') + (failed.length ? ', sin leer: ' + failed.join(', ') : ''));
         } else {
-          console.info('[visor] ' + name + ': se lee entero (' + split.motivo + ')');
+          if (split.motivo !== 'chico') console.info('[visor] ' + name + ': se lee entero (' + split.motivo + ')');
           buffer = split.buffer;
         }
       }
@@ -1112,18 +1174,35 @@ label.tool input { position: absolute; inset: 0; width: 100%; height: 100%; opac
   }
 
   function axisAt(hit) {
-    const mesh = hit.object, g = mesh.geometry;
+    const mesh = hit.object;
     const fr = faceRange(mesh, hit.faceIndex);
     if (!fr) return null;
+    const faces = mesh.userData.faces;
+    // restos de una rosca simplificada (tiras de cresta y fondo, chaflanes) quedan tapados por el
+    // cilindro: si el toque cae en uno, se mide la rosca
+    if (faces && !(faces[fr.key] && faces[fr.key].rosca)) {
+      for (let i = 0; i < faces.length; i++) {
+        if (!faces[i].rosca) continue;
+        const ax = faceAxis(mesh, i, faces[i]);
+        if (!ax) continue;
+        const v = hit.point.clone().sub(ax.o), t = v.dot(ax.d), rr = v.addScaledVector(ax.d, -t).length();
+        if (Math.abs(t) <= ax.a.distanceTo(ax.o) / 1.25 * 1.01 && rr <= ax.r * 1.03 && rr >= ax.r * 0.75) return ax;
+      }
+    }
+    return faceAxis(mesh, fr.key, fr);
+  }
+
+  function faceAxis(mesh, key, fr) {
+    const g = mesh.geometry;
     mesh.userData.axes = mesh.userData.axes || new Map();
-    if (mesh.userData.axes.has(fr.key)) return mesh.userData.axes.get(fr.key);
+    if (mesh.userData.axes.has(key)) return mesh.userData.axes.get(key);
     const idx = g.index.array, pos = g.attributes.position.array, nor = g.attributes.normal && g.attributes.normal.array;
     const set = new Set();
     for (let t = fr.first; t <= fr.last; t++) { set.add(idx[3 * t]); set.add(idx[3 * t + 1]); set.add(idx[3 * t + 2]); }
     const ids = [...set];
     let ax = null;
     if (nor && ids.length >= 6) ax = fitCylinder(ids, pos, nor, mesh.matrixWorld);
-    mesh.userData.axes.set(fr.key, ax);
+    mesh.userData.axes.set(key, ax);
     return ax;
   }
 
@@ -1295,6 +1374,19 @@ label.tool input { position: absolute; inset: 0; width: 100%; height: 100%; opac
     screen(x, y, z) {
       const v = new THREE.Vector3(x, y, z).project(camera), r = renderer.domElement.getBoundingClientRect();
       return { x: r.left + (v.x + 1) / 2 * r.width, y: r.top + (1 - v.y) / 2 * r.height };
+    },
+    // elige y encuadra la primera pieza cuyo nombre contenga "texto"; devuelve el centro de su última cara
+    focus(texto) {
+      let hit = null;
+      model.traverse((o) => { if (!hit && o.name.includes(texto)) hit = o; });
+      // de una pieza con varios cuerpos: el que lleva una rosca simplificada o, si no, el de más caras
+      const rosca = (o) => (o.userData.faces || []).some((f) => f.rosca);
+      if (hit && !hit.isMesh) { let best = null; hit.traverse((o) => { if (o.isMesh && (!best || rosca(o) > rosca(best) || (rosca(o) === rosca(best) && (o.userData.faces || []).length > (best.userData.faces || []).length))) best = o; }); hit = best; }
+      if (!hit) return null;
+      select(hit); frame(new THREE.Box3().setFromObject(hit));
+      const f = hit.userData.faces, p = hit.geometry.attributes.position, ix = hit.geometry.index;
+      const last = f && f.length ? f[f.length - 1] : null;
+      return { name: hit.name, faces: f ? f.length : 0, lastFace: last && [ix.getX(last.first * 3), ix.getX(last.first * 3 + 1)].map((i) => [p.getX(i), p.getY(i), p.getZ(i)]) };
     }
   };
 

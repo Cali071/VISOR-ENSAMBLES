@@ -48,9 +48,15 @@ y, una vez abierta con internet, funciona sin conexión.
   salían vacías). `partir.js` separa cada pieza distinta en un STEP chico con sus colores, se leen de a
   una (las repetidas una sola vez) y se ubican con las posiciones del ensamble. Ejemplo: un STEP de
   83 MB con 516 sólidos pasa de no abrir a ~1,5 min en la PC, con ~530 MB de memoria.
-  Si una pieza tarda más de 2,5 min (roscas modeladas, cortes de revolución muy complejos) se saltea,
-  se avisa y queda marcada “no se pudo leer” en el árbol. En SolidWorks conviene usar rosca
-  cosmética en vez de rosca modelada.
+  Si una pieza igual tarda más de 2,5 min se saltea, se avisa y queda marcada “no se pudo leer” en el árbol.
+- **Roscas modeladas simplificadas** (en cualquier STEP): una rosca modelada llega como superficies
+  B-spline de miles de puntos que OpenCascade tarda minutos en triangular (un perno M48 de 350 mm:
+  9 min). `partir.js` las reconoce antes de leer (superficies grandes alrededor de un eje de la pieza
+  que dan la vuelta completa y cuyo radio varía con el ángulo, como una hélice), las saca del STEP y
+  la app dibuja en su lugar un cilindro con el **diámetro mayor**: macizo si es exterior (perno,
+  espárrago), solo la pared si es interior (tuerca, agujero roscado). El Ø se ajusta al cilindro o
+  círculo de la pieza con ese eje (vástago, cresta) y el largo a los bordes reales de la rosca.
+  Se puede medir con **Medir → Eje** (da el Ø nominal, p. ej. 48,00). El perno pasa de 9 min a ~1 s.
 - Diseño: en tablet horizontal el árbol/archivos y la ficha de la pieza van en un panel fijo a la derecha;
   en vertical, en una franja abajo. En el celular siguen siendo hojas que suben desde abajo.
 
@@ -81,7 +87,7 @@ Con `?prueba` al final de la dirección se expone `window.__visor` para pruebas 
 
 ### Actualizar la app ya publicada
 
-Subí los archivos cambiados y **cambiá `VERSION` en `sw.js`** (hoy es `visor-v3`; la próxima, `visor-v4`). La tablet baja la
+Subí los archivos cambiados y **cambiá `VERSION` en `sw.js`** (hoy es `visor-v4`; la próxima, `visor-v5`). La tablet baja la
 versión nueva la próxima vez que abra la app con internet y la usa a partir de la apertura siguiente.
 
 ## Instalar en la tablet (Chrome en Android)

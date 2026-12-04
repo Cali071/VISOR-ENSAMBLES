@@ -8,13 +8,13 @@
 onmessage = (ev) => {
   const buffer = ev.data.buffer;
   let r;
-  try { r = partir(buffer); } catch (e) { r = { ok: false, motivo: String((e && e.message) || e) }; }
+  try { r = partir(buffer, ev.data.minSize || 0); } catch (e) { r = { ok: false, motivo: String((e && e.message) || e) }; }
   // si no se pudo dividir, el archivo vuelve entero para leerlo como siempre
   if (r.ok) postMessage(r, r.parts.map((p) => p.bytes.buffer));
   else { r.buffer = buffer; postMessage(r, [buffer]); }
 };
 
-function partir(buffer) {
+function partir(buffer, minSize) {
   const u8 = new Uint8Array(buffer);
   // latin1: un carácter por byte, así los textos se copian a los archivos chicos sin cambiar nada
   const txt = new TextDecoder('latin1').decode(u8);
@@ -80,7 +80,6 @@ function partir(buffer) {
   const list = (t) => byType.get(t) || [];
 
   const nauos = list('NEXT_ASSEMBLY_USAGE_OCCURRENCE');
-  if (!nauos.length) return { ok: false, motivo: 'no es un ensamble' };
 
   // ---- unidades: los STEP de SolidWorks vienen en mm; si no, se escala la posición de las instancias ----
   let unit = 1;
@@ -131,7 +130,8 @@ function partir(buffer) {
     k.push({ pd: child, T });
     isChild.add(child);
   }
-  const roots = [...kids.keys()].filter((pd) => !isChild.has(pd));
+  // sin ensamble (una pieza sola): cada producto con forma es una raíz
+  const roots = nauos.length ? [...kids.keys()].filter((pd) => !isChild.has(pd)) : [...pdSR.keys()].filter((d) => typeOf(d) === 'PRODUCT_DEFINITION');
   if (!roots.length) return { ok: false, motivo: 'sin raíz' };
 
   function relTransform(rr, childSR, parentSR) {
@@ -177,46 +177,199 @@ function partir(buffer) {
   const mark = new Int32Array(maxId + 1);
   let gen = 0;
   const parts = [], partOfPD = new Map();
+  let threadCount = 0;
   const enc = (s) => { const o = new Uint8Array(s.length); for (let q = 0; q < s.length; q++) o[q] = s.charCodeAt(q); return o; };
+
+  // todo lo que cuelga de "roots", sin pasar por "skip"
+  function closure(roots, skip) {
+    gen++;
+    if (skip) for (const f of skip) mark[f] = gen;
+    const out = [], stack = roots.slice();
+    while (stack.length) {
+      const x = stack.pop();
+      if (!has(x) || mark[x] === gen) continue;
+      mark[x] = gen; out.push(x);
+      for (const r of refs(x)) if (mark[r] !== gen) stack.push(r);
+    }
+    return out;
+  }
 
   function partFor(pd) {
     if (partOfPD.has(pd)) return partOfPD.get(pd);
     const sr = pdSR.get(pd), sdr = pdSDR.get(pd);
     let key = null;
-    if (sr && sdr) {
-      const srr = (plainSRR.get(sr) || []);
-      const leaf = !kids.has(pd);
-      if (leaf || srr.length) {
-        gen++;
-        const out = [];
-        const stack = [sdr, ...srr];
-        const visit = () => {
-          while (stack.length) {
-            const x = stack.pop();
-            if (!has(x) || mark[x] === gen) continue;
-            mark[x] = gen; out.push(x);
-            for (const r of refs(x)) if (mark[r] !== gen) stack.push(r);
-          }
-        };
-        visit();
-        // colores: STYLED_ITEM de lo que quedó adentro, con su presentación
-        const base = out.length;
-        for (let q = 0; q < base; q++) { const st = styledOf.get(out[q]); if (st) for (const s of st) stack.push(s); }
-        visit();
-        for (let q = base; q < out.length; q++) { const m = mdgprOf.get(out[q]); if (m) for (const s of m) stack.push(s); }
-        visit();
-        out.sort((a, b) => a - b);
-        let s = header + 'DATA;\n';
-        const chunks = [s];
-        for (const x of out) chunks.push('#' + x + ' = ' + body(x) + ';\n');
-        chunks.push('ENDSEC;\nEND-ISO-10303-21;\n');
-        key = 'p' + pd;
-        parts.push({ key, name: pdName(pd), bytes: enc(chunks.join('')) });
-      }
+    if (sr && sdr && (!kids.has(pd) || (plainSRR.get(sr) || []).length)) {
+      const geo = [sdr, ...(plainSRR.get(sr) || [])];
+      let out = closure(geo);
+      // colores: STYLED_ITEM de lo que quedó adentro, con su presentación
+      const styled = [];
+      for (const x of out) { const st = styledOf.get(x); if (st) styled.push(...st); }
+      const pres = [];
+      for (const st of styled) { const m = mdgprOf.get(st); if (m) pres.push(...m); }
+      // roscas modeladas: se sacan esas caras y la app dibuja un cilindro con el diámetro mayor
+      const th = findThreads(out);
+      const patched = new Map();
+      let roots = [...geo, ...styled, ...pres];
+      if (th.faces.size) {
+        // estilos de las caras quitadas, afuera
+        const gone = new Set(styled.filter((st) => th.faces.has(lastRef(st))));
+        roots = [...geo, ...styled.filter((st) => !gone.has(st)), ...pres];
+        // se borran de las listas que los nombran: cáscaras (caras) y presentaciones (estilos)
+        const drop = (id, set) => body(id).replace(/#(\d+)\s*,?/g, (m, d) => set.has(+d) ? '' : m).replace(/,\s*\)/g, ')');
+        for (const sh of th.shells) patched.set(sh, drop(sh, th.faces));
+        for (const p of pres) patched.set(p, drop(p, gone));
+        out = closure(roots, [...th.faces, ...gone]);
+      } else out = closure(roots);
+      out.sort((a, b) => a - b);
+      const chunks = [header + 'DATA;\n'];
+      for (const x of out) chunks.push('#' + x + ' = ' + (patched.get(x) || body(x)) + ';\n');
+      chunks.push('ENDSEC;\nEND-ISO-10303-21;\n');
+      key = "p" + pd;
+      parts.push({ key, name: pdName(pd), bytes: enc(chunks.join("")), threads: th.cyl, info: th.info });
+      threadCount += th.cyl.length;
     }
     partOfPD.set(pd, key);
     return key;
   }
+  // ---- roscas ----
+  // Una rosca modelada en SolidWorks llega como superficies B-spline enormes (miles de puntos de
+  // control) que OpenCascade tarda minutos en triangular. Se reconoce porque sus puntos de control:
+  //  - están a una distancia casi constante de un eje de la pieza (entre el Ø menor y el mayor),
+  //  - entre todas las caras del mismo eje dan la vuelta completa (vienen partidas), y
+  //  - en cada corte perpendicular al eje el radio varía con el ángulo (hélice), cosa que no pasa
+  //    en una superficie de revolución común.
+  const MIN_PTS = 400;
+  function axisRaw(id) {
+    const a = splitArgs(body(id));
+    const o = point(+a[1].slice(1));
+    const z = a[2] && a[2][0] === '#' ? norm(point(+a[2].slice(1))) : [0, 0, 1];
+    return { o, z };
+  }
+  function findThreads(out) {
+    const faces = new Set(), shells = new Set(), cyl = [], info = [];
+    const big = [], facesOf = new Map(), axes = [], seenAx = new Set();
+    for (const x of out) {
+      const t = typeOf(x);
+      if (t === '(' ? txt.slice(S[x], Math.min(E[x], S[x] + 160)).indexOf('B_SPLINE_SURFACE') >= 0 : t === 'B_SPLINE_SURFACE_WITH_KNOTS') {
+        const n = refs(x).length;
+        if (n >= MIN_PTS) big.push(x);
+      } else if (t === 'ADVANCED_FACE' || t === 'FACE_SURFACE') {
+        const s = lastRef(x); let a = facesOf.get(s); if (!a) facesOf.set(s, a = []); a.push(x);
+      } else if (t === 'CYLINDRICAL_SURFACE' || t === 'CONICAL_SURFACE' || t === 'TOROIDAL_SURFACE' || t === 'CIRCLE') {
+        try {
+          const a = splitArgs(body(x));
+          const ax = axisRaw(+a[1].slice(1));
+          const z = ax.z[2] < 0 || (ax.z[2] === 0 && (ax.z[1] < 0 || (ax.z[1] === 0 && ax.z[0] < 0))) ? [-ax.z[0], -ax.z[1], -ax.z[2]] : ax.z;
+          const d = dot(ax.o, z), p = [ax.o[0] - d * z[0], ax.o[1] - d * z[1], ax.o[2] - d * z[2]];
+          const rr = t === 'CYLINDRICAL_SURFACE' || t === 'CIRCLE' ? +a[2] : 0;
+          const k = z.map((v) => v.toFixed(4)).join() + '|' + p.map((v) => v.toFixed(3)).join() + '|' + rr.toFixed(4);
+          if (!seenAx.has(k)) { seenAx.add(k); axes.push({ o: ax.o, z, r: rr }); }
+        } catch (_) {}
+      }
+    }
+    if (!big.length || !axes.length) return { faces, shells, cyl, info };
+
+    const radial = (p, ax) => {
+      const v = [p[0] - ax.o[0], p[1] - ax.o[1], p[2] - ax.o[2]], t = dot(v, ax.z);
+      return [Math.hypot(v[0] - t * ax.z[0], v[1] - t * ax.z[1], v[2] - t * ax.z[2]), t];
+    };
+    // 1) cada superficie grande: su eje y si parece un tramo de hélice
+    const groups = [];
+    for (const s of big) {
+      const fs = facesOf.get(s);
+      if (!fs) continue;
+      const all = refs(s), step = Math.max(1, Math.floor(all.length / 3000));
+      const pts = [];
+      for (let q = 0; q < all.length; q += step) pts.push(point(all[q]));
+      // eje: el candidato con el radio más parejo (muestra chica para elegir)
+      const few = pts.filter((_, q) => q % Math.max(1, Math.floor(pts.length / 200)) === 0);
+      let best = null, bestSp = 1e9;
+      for (const ax of axes) {
+        let mn = 1e300, mx = 0;
+        for (const p of few) { const r = radial(p, ax)[0]; if (r < mn) mn = r; if (r > mx) mx = r; }
+        const sp = mx > 0 ? (mx - mn) / mx : 1e9;
+        if (sp < bestSp) { bestSp = sp; best = ax; }
+      }
+      if (!best || bestSp > 0.35) { info.push({ n: all.length, motivo: 'sin eje', sp: +bestSp.toFixed(3) }); continue; }
+      // el grupo del mismo eje (las roscas vienen partidas en varias caras)
+      let g = groups.find((c) => Math.abs(dot(c.ax.z, best.z)) > 0.999 && radial(best.o, c.ax)[0] < 1e-3 * (1 + Math.abs(dot(best.o, best.o)) ** 0.5));
+      if (!g) groups.push(g = { ax: best, members: [] });
+      const ax = g.ax, z = ax.z, xA = norm(Math.abs(z[0]) < 0.9 ? cross(z, [1, 0, 0]) : cross(z, [0, 1, 0])), yA = cross(z, xA);
+      let rmin = 1e300, rmax = 0, t0 = 1e300, t1 = -1e300;
+      const angs = [];
+      const rt = pts.map((p) => {
+        const [r, t] = radial(p, ax);
+        if (r < rmin) rmin = r; if (r > rmax) rmax = r; if (t < t0) t0 = t; if (t > t1) t1 = t;
+        const v = [p[0] - ax.o[0], p[1] - ax.o[1], p[2] - ax.o[2]];
+        angs.push(Math.atan2(dot(v, yA), dot(v, xA)));
+        return [r, t];
+      });
+      const L = t1 - t0, depth = rmax - rmin;
+      // hélice: en cortes finos el radio igual varía (en una superficie de revolución no)
+      const NS = 24, smin = new Array(NS).fill(1e300), smax = new Array(NS).fill(0);
+      for (const [r, t] of rt) { const k = Math.min(NS - 1, Math.floor((t - t0) / (L || 1) * NS)); if (r < smin[k]) smin[k] = r; if (r > smax[k]) smax[k] = r; }
+      let acc = 0, cnt = 0;
+      for (let k = 0; k < NS; k++) if (smax[k] > 0) { acc += smax[k] - smin[k]; cnt++; }
+      const helix = depth > 0 && cnt ? acc / cnt / depth : 0;
+      const gap = maxGap(angs);
+      const like = L > 0.1 * rmax && helix > 0.4 && gap < 1.5 * Math.PI;
+      info.push({ n: all.length, r: +rmax.toFixed(3), L: +L.toFixed(2), sp: +bestSp.toFixed(3), helix: +helix.toFixed(2), hueco: Math.round(gap * 180 / Math.PI), like });
+      if (like) g.members.push({ fs, rmin, rmax, t0, t1, angs });
+    }
+    // 2) un grupo es rosca si sus caras (de radio parecido) dan la vuelta completa
+    // cáscaras de la pieza, para mirar solo el sólido que tiene la rosca
+    const shellList = out.filter((x) => { const t = typeOf(x); return t === 'CLOSED_SHELL' || t === 'OPEN_SHELL'; });
+    for (const g of groups) {
+      if (!g.members.length) continue;
+      const rs = g.members.map((m) => m.rmax).sort((a, b) => a - b), med = rs[rs.length >> 1];
+      const ms = g.members.filter((m) => Math.abs(m.rmax - med) < 0.3 * med);
+      const gap = maxGap([].concat(...ms.map((m) => m.angs)));
+      if (gap > 0.55 * Math.PI) { info.push({ grupo: +med.toFixed(3), motivo: 'no da la vuelta', hueco: Math.round(gap * 180 / Math.PI) }); continue; }
+      let r = 0, t0 = 1e300, t1 = -1e300;
+      for (const m of ms) { r = Math.max(r, m.rmax); m.fs.forEach((f) => faces.add(f)); }
+      // largo: los vértices del borde de esas caras (el barrido de la rosca sigue más allá y se recorta)
+      for (const m of ms) for (const f of m.fs) for (const p of faceVerts(f)) { const t = radial(p, g.ax)[1]; if (t < t0) t0 = t; if (t > t1) t1 = t; }
+      if (!(t1 > t0)) for (const m of ms) { t0 = Math.min(t0, m.t0); t1 = Math.max(t1, m.t1); }
+      // interior (tuerca, agujero roscado) si la pieza tiene vértices bastante más afuera en ese tramo
+      const gf = new Set(); ms.forEach((m) => m.fs.forEach((f) => gf.add(f)));
+      const vpts = [];
+      for (const sh of shellList) { const fl = refs(sh); if (fl.some((f) => gf.has(f))) for (const f of fl) if (!gf.has(f)) vpts.push(...faceVerts(f)); }
+      const pad = 0.05 * (t1 - t0);
+      const inner = vpts.some((p) => { const [pr, pt] = radial(p, g.ax); return pt > t0 + pad && pt < t1 - pad && pr > 1.25 * r; });
+      cyl.push({ o: g.ax.o, z: g.ax.z, r, t0, t1, inner });
+    }
+    for (const c of cyl) {
+      // Ø: si la pieza tiene un cilindro o círculo con ese eje y ~ese radio (cresta, vástago, borde), ese
+      // (los puntos de control de una superficie racional quedan algo por fuera de la superficie real)
+      let snap = 0;
+      for (const ax of axes) if (ax.r && Math.abs(dot(ax.z, c.z)) > 0.999 && radial(ax.o, c)[0] < 0.01 * c.r && ax.r > 0.8 * c.r && ax.r < 1.02 * c.r && ax.r > snap) snap = ax.r;
+      if (snap) c.r = snap;
+      c.o = c.o.map((v) => v * unit); c.r *= unit; c.t0 *= unit; c.t1 *= unit;
+    }
+    if (faces.size) for (const x of out) {
+      const t = typeOf(x);
+      if ((t === 'CLOSED_SHELL' || t === 'OPEN_SHELL') && refs(x).some((r) => faces.has(r))) shells.add(x);
+    }
+    return { faces, shells, cyl, info };
+  }
+
+  // vértices del borde de una cara: cara -> lazos -> aristas -> vértices
+  function faceVerts(f) {
+    const out = [];
+    for (const b of refs(f)) {
+      const tb = typeOf(b);
+      if (tb !== 'FACE_OUTER_BOUND' && tb !== 'FACE_BOUND') continue;
+      const loop = refs(b)[0];
+      if (typeOf(loop) !== 'EDGE_LOOP') continue;
+      for (const oe of refs(loop)) {
+        const ec = lastRef(oe);
+        if (typeOf(ec) !== 'EDGE_CURVE') continue;
+        for (const v of refs(ec).slice(0, 2)) if (typeOf(v) === 'VERTEX_POINT') out.push(point(lastRef(v)));
+      }
+    }
+    return out;
+  }
+  const lastRef = (id) => { const r = refs(id); return r[r.length - 1]; };
 
   // ---- árbol con matrices de mundo ----
   function node(pd, W, depth) {
@@ -235,7 +388,9 @@ function partir(buffer) {
   const tops = roots.map((r) => node(r, IDENT, 0));
   const tree = tops.length === 1 ? tops[0] : { name: 'Ensamble', part: null, m: IDENT, children: tops };
   if (!parts.length) return { ok: false, motivo: 'sin piezas' };
-  return { ok: true, tree, parts };
+  // archivo chico y sin roscas: se lee entero como siempre
+  if (u8.length < minSize && !threadCount) return { ok: false, motivo: 'chico' };
+  return { ok: true, tree, parts, threadCount };
 }
 
 // ---------- utilidades ----------
@@ -255,6 +410,16 @@ function invRigid(m) {
   o[14] = -(o[2] * m[12] + o[6] * m[13] + o[10] * m[14]);
   return o;
 }
+// el mayor hueco entre ángulos (radianes), contando la vuelta
+function maxGap(a) {
+  if (!a.length) return 2 * Math.PI;
+  const s = Float64Array.from(a).sort();
+  let g = s[0] + 2 * Math.PI - s[s.length - 1];
+  for (let i = 1; i < s.length; i++) g = Math.max(g, s[i] - s[i - 1]);
+  return g;
+}
+function dot(a, b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+function cross(a, b) { return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]; }
 function norm(v) { const l = Math.hypot(v[0], v[1], v[2]) || 1; return [v[0] / l, v[1] / l, v[2] / l]; }
 // separa los argumentos de nivel superior de "TIPO ( a, b, (c, d), 'e,f' )"
 function splitArgs(b) {
