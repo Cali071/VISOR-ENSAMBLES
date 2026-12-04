@@ -1,7 +1,7 @@
 // Service worker: guarda la app completa (página, lector y .wasm ~7 MB) para que ande sin internet.
 // Al publicar cambios, subí el número de VERSION: así la tablet baja la versión nueva
 // la próxima vez que abra la app con conexión y borra la anterior.
-const VERSION = 'visor-v4';
+const VERSION = 'visor-v5';
 const ASSETS = [
   './',
   'index.html',

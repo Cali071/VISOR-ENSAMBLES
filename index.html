@@ -120,6 +120,18 @@ button:focus-visible, label:focus-within { outline: 2px solid var(--accent); out
 }
 .views button.on { border-color: var(--accent); color: var(--accent); }
 
+/* Salir de aislar */
+.isoexit {
+  position: absolute; left: 50%; top: 12px; transform: translateX(-50%);
+  display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 18px;
+  border-radius: 999px; border: 1px solid var(--accent); color: var(--accent);
+  background: color-mix(in srgb, var(--surface) 92%, transparent); box-shadow: var(--shadow);
+  font-size: 15px; font-weight: 600; cursor: pointer; z-index: 3;
+}
+.isoexit[hidden] { display: none; }
+.isoexit svg { width: 18px; height: 18px; }
+@media (max-width: 699px) { .isoexit { left: 12px; top: 70px; transform: none; } }
+
 /* Ficha de pieza seleccionada */
 .pick {
   position: absolute; left: 12px; right: 12px; bottom: 12px;
@@ -431,6 +443,10 @@ label.tool input { position: absolute; inset: 0; width: 100%; height: 100%; opac
   <div class="stage">
   <main class="viewport" id="viewport">
     <div class="dims" id="dims" hidden></div>
+    <button type="button" class="isoexit" id="isoExit" hidden>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>
+      Salir de aislar
+    </button>
     <div class="views" id="views" hidden>
       <button type="button" data-view="iso" aria-label="Vista isométrica">ISO</button>
       <button type="button" data-view="front" aria-label="Vista frontal">FRE</button>
@@ -574,6 +590,7 @@ label.tool input { position: absolute; inset: 0; width: 100%; height: 100%; opac
   controls.screenSpacePanning = true;
   controls.touches = { ONE: THREE.TOUCH.ROTATE, TWO: THREE.TOUCH.DOLLY_PAN };
 
+  let isoPrev = null;         // estado antes de Aislar (para "Salir de aislar")
   let model = null;           // THREE.Group con todo el ensamble
   let modelBox = null;
   let edgesOn = false;
@@ -601,36 +618,50 @@ label.tool input { position: absolute; inset: 0; width: 100%; height: 100%; opac
   });
 
   // ---------- Lector (worker) ----------
-  let worker = null, reqId = 0;
-  const pending = new Map();
-  function getWorker() {
-    if (worker) return worker;
-    worker = new Worker('lector.js');
-    worker.onmessage = (ev) => {
+  // Puede haber varios lectores (uno por núcleo) para leer piezas de un ensamble a la vez; el 0 es
+  // el de siempre y se precalienta al abrir la app.
+  let reqId = 0;
+  const lectores = [];
+  function getWorker(slot = 0) {
+    let L = lectores[slot];
+    if (L && L.w) return L.w;
+    if (!L) lectores[slot] = L = { w: null, pending: new Map() };
+    const w = L.w = new Worker('lector.js');
+    w.onmessage = (ev) => {
       const d = ev.data;
       if (d.stage === 'ready') return;
-      const p = pending.get(d.id);
+      const p = L.pending.get(d.id);
       if (d.stage === 'parsing') { if (!p || !p.quiet) setStatus('Leyendo geometría', 'Triangulando las superficies del archivo. En ensambles grandes puede tardar.'); return; }
       if (!p) { if (d.stage === 'error') showError('No se pudo iniciar el lector', d.message); return; }
-      pending.delete(d.id);
+      L.pending.delete(d.id);
       d.stage === 'done' ? p.resolve(d.result) : p.reject(new Error(d.message));
     };
-    worker.onerror = (e) => showError('No se pudo iniciar el lector', e.message || 'Error al cargar el lector 3D.');
-    return worker;
+    w.onerror = (e) => {
+      if (slot === 0) { showError('No se pudo iniciar el lector', e.message || 'Error al cargar el lector 3D.'); return; }
+      // un lector extra que no arranca: lo que tenía pendiente falla y esa pieza la toma otro intento
+      for (const p of L.pending.values()) p.reject(new Error(e.message || 'lector extra'));
+      L.pending.clear(); w.terminate(); L.w = null;
+    };
+    return w;
+  }
+  function dropWorker(slot) {
+    const L = lectores[slot];
+    if (L && L.w) { L.w.terminate(); L.w = null; }
   }
   getWorker();
 
   // timeoutMs: si OpenCascade se traba con una pieza, se descarta el lector y se arranca otro
-  function readCad(buffer, format, timeoutMs, quiet) {
+  function readCad(buffer, format, timeoutMs, quiet, slot = 0) {
     return new Promise((resolve, reject) => {
       const id = ++reqId;
       let timer = 0;
       const end = (fn) => (v) => { clearTimeout(timer); fn(v); };
-      pending.set(id, { resolve: end(resolve), reject: end(reject), quiet });
-      getWorker().postMessage({ id, format, buffer }, [buffer]);
+      const w = getWorker(slot);
+      lectores[slot].pending.set(id, { resolve: end(resolve), reject: end(reject), quiet });
+      w.postMessage({ id, format, buffer }, [buffer]);
       if (timeoutMs) timer = setTimeout(() => {
-        pending.delete(id);
-        worker.terminate(); worker = null;
+        lectores[slot].pending.delete(id);
+        dropWorker(slot);
         reject(Object.assign(new Error('tardó demasiado'), { timeout: true }));
       }, timeoutMs);
     });
@@ -652,23 +683,47 @@ label.tool input { position: absolute; inset: 0; width: 100%; height: 100%; opac
     });
   }
 
+  // Piezas a la vez: OpenCascade usa un solo núcleo por lector. Las piezas pesadas (las que llevan
+  // cientos de MB de memoria al leerlas) van de a una en el lector 0 —en equipos con 8 GB o más, de
+  // a dos—; las livianas se leen al mismo tiempo en los otros lectores.
+  const BIG_PART = 8 * 1048576;
+  function lanesFor() {
+    const cores = navigator.hardwareConcurrency || 2, mem = navigator.deviceMemory || 4;
+    const lanes = Math.max(1, Math.min(cores - 1, mem >= 8 ? 3 : 2));
+    return { lanes, bigLanes: Math.min(lanes, mem >= 8 ? 2 : 1) };
+  }
+
   async function readByParts(split, label) {
     const res = new Map(), failed = [];
     const N = split.parts.length;
-    for (let i = 0; i < N; i++) {
-      const p = split.parts[i];
-      setStatus('Leyendo ' + label, 'Pieza ' + (i + 1) + ' de ' + N + ' · ' + p.name);
-      try {
-        const r = await readCad(p.bytes.buffer, 'step', PART_TIMEOUT, true);
-        if (r && r.success && r.meshes) { if (p.threads && p.threads.length) addThreads(r, p.threads); res.set(p.key, r); }
-        else failed.push(p.name);
-      } catch (e) {
-        failed.push(p.name);
-        console.warn('[visor] pieza ' + p.name + ': ' + e.message);
+    const bySize = (a, b) => b.bytes.length - a.bytes.length;
+    const big = split.parts.filter((p) => p.bytes.length > BIG_PART).sort(bySize);
+    const small = split.parts.filter((p) => p.bytes.length <= BIG_PART).sort(bySize);
+    const { lanes, bigLanes } = lanesFor();
+    let done = 0;
+    const reading = new Set();
+    const show = () => setStatus('Leyendo ' + label, 'Pieza ' + Math.min(N, done + 1) + ' de ' + N + ' · ' + [...reading].join(' · '));
+    async function lane(slot) {
+      for (;;) {
+        const p = slot < bigLanes && big.length ? big.shift() : small.shift();
+        if (!p) break;
+        reading.add(p.name); show();
+        try {
+          const r = await readCad(p.bytes.buffer, 'step', PART_TIMEOUT, true, slot);
+          if (r && r.success && r.meshes) { if (p.threads && p.threads.length) addThreads(r, p.threads); res.set(p.key, r); }
+          else failed.push(p.name);
+        } catch (e) {
+          failed.push(p.name);
+          console.warn('[visor] pieza ' + p.name + ': ' + e.message);
+        }
+        p.bytes = null;
+        reading.delete(p.name); done++; show();
       }
-      p.bytes = null;
     }
-    return { result: assemble(split.tree, res), failed };
+    await Promise.all(Array.from({ length: lanes }, (_, i) => lane(i)));
+    // los lectores extra se cierran para devolver su memoria
+    for (let i = 1; i < lanes; i++) dropWorker(i);
+    return { result: assemble(split.tree, res), failed, lanes };
   }
 
   // Roscas modeladas: partir.js sacó esas caras (OpenCascade tardaba minutos en triangularlas) y
@@ -683,11 +738,14 @@ label.tool input { position: absolute; inset: 0; width: 100%; height: 100%; opac
     const y = [z[1] * x[2] - z[2] * x[1], z[2] * x[0] - z[0] * x[2], z[0] * x[1] - z[1] * x[0]];
     const P = [], Nn = [], I = [], faces = [];
     const at = (t, ang, rr) => [0, 1, 2].map((k) => c.o[k] + z[k] * t + (x[k] * Math.cos(ang) + y[k] * Math.sin(ang)) * rr);
+    // un 0,3 % por fuera (o por dentro si es interior) de lo que queda de la rosca, para que sus crestas
+    // no se peleen con el cilindro en pantalla; al medir se usa el Ø nominal (rn)
+    const R = c.r * (c.inner ? 0.997 : 1.003);
     const s = c.inner ? -1 : 1;
     // pared
     for (let i = 0; i <= N; i++) {
       const ang = i / N * 2 * Math.PI, n = [0, 1, 2].map((k) => s * (x[k] * Math.cos(ang) + y[k] * Math.sin(ang)));
-      P.push(...at(c.t0, ang, c.r), ...at(c.t1, ang, c.r)); Nn.push(...n, ...n);
+      P.push(...at(c.t0, ang, R), ...at(c.t1, ang, R)); Nn.push(...n, ...n);
     }
     for (let i = 0; i < N; i++) { const q = 2 * i; I.push(q, q + 2, q + 1, q + 1, q + 2, q + 3); }
     faces.push(N * 2);
@@ -695,26 +753,30 @@ label.tool input { position: absolute; inset: 0; width: 100%; height: 100%; opac
       // tapas
       const base = P.length / 3, n = z.map((v) => v * d);
       P.push(...at(t, 0, 0)); Nn.push(...n);
-      for (let i = 0; i <= N; i++) { P.push(...at(t, i / N * 2 * Math.PI, c.r)); Nn.push(...n); }
+      for (let i = 0; i <= N; i++) { P.push(...at(t, i / N * 2 * Math.PI, R)); Nn.push(...n); }
       for (let i = 0; i < N; i++) d > 0 ? I.push(base, base + 1 + i, base + 2 + i) : I.push(base, base + 2 + i, base + 1 + i);
       faces.push(N);
     }
-    return { P, N: Nn, I, faces };
+    return { P, N: Nn, I, faces, rn: c.r };
   }
   function addThreads(r, cyls) {
-    const centerOf = (m) => {
-      const p = m.attributes.position.array; let mn = [1e300, 1e300, 1e300], mx = [-1e300, -1e300, -1e300];
+    const boxOf = (m) => {
+      const p = m.attributes.position.array; if (!p.length) return null;
+      const mn = [1e300, 1e300, 1e300], mx = [-1e300, -1e300, -1e300];
       for (let i = 0; i < p.length; i += 3) for (let k = 0; k < 3; k++) { const v = p[i + k]; if (v < mn[k]) mn[k] = v; if (v > mx[k]) mx[k] = v; }
-      return mn.map((v, k) => (v + mx[k]) / 2);
+      return { mn, mx, c: mn.map((v, k) => (v + mx[k]) / 2), d: Math.hypot(mx[0] - mn[0], mx[1] - mn[1], mx[2] - mn[2]) };
     };
-    const centers = r.meshes.map((m) => m.attributes.position.array.length ? centerOf(m) : null);
+    const boxes = r.meshes.map(boxOf);
     for (const c of cyls) {
       const g = cylinderMesh(c);
       const mid = [0, 1, 2].map((k) => c.o[k] + c.z[k] * (c.t0 + c.t1) / 2);
-      // va en el sólido más cercano (el que tenía la rosca)
+      // va en el sólido que tenía la rosca: el más chico cuya caja contiene el centro de la rosca
+      // (si ninguno, el de centro más cercano)
       let mi = -1, bd = Infinity;
-      centers.forEach((ct, i) => { if (!ct) return; const d = Math.hypot(ct[0] - mid[0], ct[1] - mid[1], ct[2] - mid[2]); if (d < bd) { bd = d; mi = i; } });
-      if (mi < 0) { r.meshes.push({ name: 'Rosca', color: null, brep_faces: [], attributes: { position: { array: new Float32Array(0) }, normal: { array: new Float32Array(0) } }, index: { array: new Uint16Array(0) } }); mi = r.meshes.length - 1; centers.push(mid); }
+      const tol = c.r * 0.5;
+      boxes.forEach((b, i) => { if (b && b.d < bd && b.mn.every((v, k) => mid[k] >= v - tol && mid[k] <= b.mx[k] + tol)) { bd = b.d; mi = i; } });
+      if (mi < 0) boxes.forEach((b, i) => { if (!b) return; const d = Math.hypot(b.c[0] - mid[0], b.c[1] - mid[1], b.c[2] - mid[2]); if (d < bd) { bd = d; mi = i; } });
+      if (mi < 0) { r.meshes.push({ name: 'Rosca', color: null, brep_faces: [], attributes: { position: { array: new Float32Array(0) }, normal: { array: new Float32Array(0) } }, index: { array: new Uint16Array(0) } }); mi = r.meshes.length - 1; boxes.push(null); }
       const m = r.meshes[mi];
       const pos = m.attributes.position.array, nor = m.attributes.normal ? m.attributes.normal.array : null, idx = m.index.array;
       const nv = pos.length / 3, nt = idx.length / 3;
@@ -727,7 +789,7 @@ label.tool input { position: absolute; inset: 0; width: 100%; height: 100%; opac
       m.index.array = I;
       const bf = m.brep_faces ? m.brep_faces.slice() : [];
       let first = nt;
-      for (const n of g.faces) { bf.push({ first, last: first + n - 1, color: null, rosca: true }); first += n; }
+      for (const n of g.faces) { bf.push({ first, last: first + n - 1, color: null, rosca: true, rn: g.rn }); first += n; }
       m.brep_faces = bf;
     }
   }
@@ -841,8 +903,8 @@ label.tool input { position: absolute; inset: 0; width: 100%; height: 100%; opac
         if (buffer.byteLength >= SPLIT_MIN) setStatus('Leyendo ' + (label || name), 'Separando las piezas del ensamble…');
         const split = await splitStep(buffer);
         if (split.ok) {
-          ({ result, failed } = await readByParts(split, label || name));
-          console.info('[visor] ' + name + ': ' + split.parts.length + ' piezas distintas' + (split.threadCount ? ', ' + split.threadCount + ' roscas simplificadas' : '') + (failed.length ? ', sin leer: ' + failed.join(', ') : ''));
+          let lanes; ({ result, failed, lanes } = await readByParts(split, label || name));
+          console.info('[visor] ' + name + ': ' + split.parts.length + ' piezas distintas (de a ' + lanes + ')' + (split.threadCount ? ', ' + split.threadCount + ' roscas simplificadas' : '') + (failed.length ? ', sin leer: ' + failed.join(', ') : ''));
         } else {
           if (split.motivo !== 'chico') console.info('[visor] ' + name + ': se lee entero (' + split.motivo + ')');
           buffer = split.buffer;
@@ -925,6 +987,7 @@ label.tool input { position: absolute; inset: 0; width: 100%; height: 100%; opac
   }
 
   function disposeModel() {
+    setIsolated(null);
     if (!model) return;
     model.traverse((o) => { if (o.geometry) o.geometry.dispose(); if (o.material) o.material.dispose(); });
     scene.remove(model);
@@ -1202,6 +1265,8 @@ label.tool input { position: absolute; inset: 0; width: 100%; height: 100%; opac
     const ids = [...set];
     let ax = null;
     if (nor && ids.length >= 6) ax = fitCylinder(ids, pos, nor, mesh.matrixWorld);
+    const fe = mesh.userData.faces && mesh.userData.faces[key];
+    if (ax && fe && fe.rn) ax.r = fe.rn;   // rosca simplificada: Ø nominal
     mesh.userData.axes.set(key, ax);
     return ax;
   }
@@ -1371,6 +1436,7 @@ label.tool input { position: absolute; inset: 0; width: 100%; height: 100%; opac
 
   // Solo para pruebas automáticas (?prueba): convierte un punto 3D del modelo a coordenadas de pantalla.
   if (/[?&]prueba(&|$)/.test(location.search)) window.__visor = {
+    stats() { let n = 0; if (model) model.traverse((o) => { if (o.isMesh && isShown(o)) n++; }); return { n, cam: camera.position.toArray().map((v) => v.toFixed(3)).join(',') }; },
     screen(x, y, z) {
       const v = new THREE.Vector3(x, y, z).project(camera), r = renderer.domElement.getBoundingClientRect();
       return { x: r.left + (v.x + 1) / 2 * r.width, y: r.top + (1 - v.y) / 2 * r.height };
@@ -1500,8 +1566,32 @@ label.tool input { position: absolute; inset: 0; width: 100%; height: 100%; opac
   $('colorReset').addEventListener('click', () => applyColor(null));
   $('actFocus').addEventListener('click', () => { if (selected) frame(new THREE.Box3().setFromObject(selected.obj)); });
   $('actHide').addEventListener('click', () => { if (selected) { const o = selected.obj; clearSelection(); setVisible(o, false); } });
+  // Aislar guarda lo que se veía y la cámara para poder volver (botón "Salir de aislar").
+  function setIsolated(st) {
+    isoPrev = st;
+    $('isoExit').hidden = !st;
+    $('actIsolate').textContent = st ? 'Volver' : 'Aislar';
+    $('actIsolate').classList.toggle('on', !!st);
+  }
+  function exitIsolate(restoreView) {
+    if (!isoPrev) return;
+    const st = isoPrev;
+    setIsolated(null);
+    if (!model) return;
+    st.vis.forEach((v, o) => { o.visible = v; });
+    if (restoreView) {
+      camera.position.copy(st.cam); camera.up.copy(st.up);
+      controls.target.copy(st.target); controls.update();
+    }
+    syncTree(); needsRender = true;
+  }
+  $('isoExit').addEventListener('click', () => exitIsolate(true));
   $('actIsolate').addEventListener('click', () => {
+    if (isoPrev) { exitIsolate(true); return; }
     if (!selected || !model) return;
+    const vis = new Map();
+    model.traverse((o) => { if (o.isMesh || o.isGroup) vis.set(o, o.visible); });
+    setIsolated({ vis, cam: camera.position.clone(), up: camera.up.clone(), target: controls.target.clone() });
     const keep = selected.obj;
     const keepSet = new Set();
     keep.traverse((o) => keepSet.add(o));
@@ -1512,6 +1602,7 @@ label.tool input { position: absolute; inset: 0; width: 100%; height: 100%; opac
   });
   $('btnShowAll').addEventListener('click', () => {
     if (!model) return;
+    setIsolated(null);
     model.traverse((o) => { if (o.isMesh || o.isGroup) o.visible = true; });
     syncTree(); needsRender = true;
   });

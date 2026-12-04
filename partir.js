@@ -10,7 +10,11 @@ onmessage = (ev) => {
   let r;
   try { r = partir(buffer, ev.data.minSize || 0); } catch (e) { r = { ok: false, motivo: String((e && e.message) || e) }; }
   // si no se pudo dividir, el archivo vuelve entero para leerlo como siempre
-  if (r.ok) postMessage(r, r.parts.map((p) => p.bytes.buffer));
+  if (r.ok) {
+    const tr = [];
+    for (const p of r.parts) tr.push(p.bytes.buffer);
+    postMessage(r, tr);
+  }
   else { r.buffer = buffer; postMessage(r, [buffer]); }
 };
 
@@ -220,16 +224,19 @@ function partir(buffer, minSize) {
         for (const p of pres) patched.set(p, drop(p, gone));
         out = closure(roots, [...th.faces, ...gone]);
       } else out = closure(roots);
-      out.sort((a, b) => a - b);
-      const chunks = [header + 'DATA;\n'];
-      for (const x of out) chunks.push('#' + x + ' = ' + (patched.get(x) || body(x)) + ';\n');
-      chunks.push('ENDSEC;\nEND-ISO-10303-21;\n');
       key = "p" + pd;
-      parts.push({ key, name: pdName(pd), bytes: enc(chunks.join("")), threads: th.cyl, info: th.info });
+      parts.push({ key, name: pdName(pd), bytes: stepText(out, patched), threads: th.cyl, info: th.info });
       threadCount += th.cyl.length;
     }
     partOfPD.set(pd, key);
     return key;
+  }
+  function stepText(out, patched) {
+    out.sort((a, b) => a - b);
+    const chunks = [header + 'DATA;\n'];
+    for (const x of out) chunks.push('#' + x + ' = ' + ((patched && patched.get(x)) || body(x)) + ';\n');
+    chunks.push('ENDSEC;\nEND-ISO-10303-21;\n');
+    return enc(chunks.join(''));
   }
   // ---- roscas ----
   // Una rosca modelada en SolidWorks llega como superficies B-spline enormes (miles de puntos de
@@ -247,7 +254,7 @@ function partir(buffer, minSize) {
   }
   function findThreads(out) {
     const faces = new Set(), shells = new Set(), cyl = [], info = [];
-    const big = [], facesOf = new Map(), axes = [], seenAx = new Set();
+    const big = [], facesOf = new Map(), axes = [], seenAx = new Set(), cones = [];
     for (const x of out) {
       const t = typeOf(x);
       if (t === '(' ? txt.slice(S[x], Math.min(E[x], S[x] + 160)).indexOf('B_SPLINE_SURFACE') >= 0 : t === 'B_SPLINE_SURFACE_WITH_KNOTS') {
@@ -264,10 +271,11 @@ function partir(buffer, minSize) {
           const rr = t === 'CYLINDRICAL_SURFACE' || t === 'CIRCLE' ? +a[2] : 0;
           const k = z.map((v) => v.toFixed(4)).join() + '|' + p.map((v) => v.toFixed(3)).join() + '|' + rr.toFixed(4);
           if (!seenAx.has(k)) { seenAx.add(k); axes.push({ o: ax.o, z, r: rr }); }
+          if (t === 'CONICAL_SURFACE') cones.push({ s: x, o: ax.o, z, ang: Math.abs(+a[3]) });
         } catch (_) {}
       }
     }
-    if (!big.length || !axes.length) return { faces, shells, cyl, info };
+    if (!axes.length) return { faces, shells, cyl, info };
 
     const radial = (p, ax) => {
       const v = [p[0] - ax.o[0], p[1] - ax.o[1], p[2] - ax.o[2]], t = dot(v, ax.z);
@@ -345,6 +353,58 @@ function partir(buffer, minSize) {
       for (const ax of axes) if (ax.r && Math.abs(dot(ax.z, c.z)) > 0.999 && radial(ax.o, c)[0] < 0.01 * c.r && ax.r > 0.8 * c.r && ax.r < 1.02 * c.r && ax.r > snap) snap = ax.r;
       if (snap) c.r = snap;
       c.o = c.o.map((v) => v * unit); c.r *= unit; c.t0 *= unit; c.t1 *= unit;
+    }
+    // 3) roscas hechas con anillos: muchas ranuras en V de revolución (modelos de catálogo/Toolbox).
+    //    No traban la lectura, pero se ven como rosca: se tapan con un cilindro (Ø mayor) si es
+    //    exterior o con la pared de un agujero liso (Ø menor) si es interior. Sus caras no se tocan.
+    //    Se reconocen por una fila de conos empinados (flancos) sobre un mismo eje, con el mismo Ø,
+    //    poco profundos y muy juntos (paso chico frente al radio), en muchas alturas distintas
+    //    (el chaflán de una tuerca hexagonal son 12 conos pero en solo 2 alturas).
+    const shellsAll = out.filter((x) => { const t = typeOf(x); return t === 'CLOSED_SHELL' || t === 'OPEN_SHELL'; });
+    const shellOf = new Map();
+    for (const sh of shellsAll) for (const f of refs(sh)) shellOf.set(f, sh);
+    const flank = [];
+    for (const c of cones) {
+      if (c.ang < 40 * Math.PI / 180 || c.ang > 80 * Math.PI / 180) continue;
+      for (const f of facesOf.get(c.s) || []) if (!faces.has(f)) { const vs = faceVerts(f); if (vs.length) flank.push({ f, ax: c, vs }); }
+    }
+    const byAxis = [];
+    for (const it of flank) {
+      // por sólido y por eje: un espárrago y la tuerca enroscada en él comparten eje pero no sólido
+      const sh = shellOf.get(it.f) || 0;
+      let g = byAxis.find((q) => q.sh === sh && Math.abs(dot(q.ax.z, it.ax.z)) > 0.999 && radial(it.ax.o, q.ax)[0] < 1e-3 * (1 + Math.hypot(...it.ax.o)));
+      if (!g) byAxis.push(g = { sh, ax: it.ax, items: [] });
+      let rlo = 1e300, rhi = 0, tlo = 1e300, thi = -1e300;
+      for (const p of it.vs) { const [r, t] = radial(p, g.ax); rlo = Math.min(rlo, r); rhi = Math.max(rhi, r); tlo = Math.min(tlo, t); thi = Math.max(thi, t); }
+      g.items.push({ f: it.f, rlo, rhi, tlo, thi, tc: (tlo + thi) / 2 });
+    }
+    for (const g of byAxis) {
+      g.items.sort((a, b) => a.tc - b.tc);
+      const runs = [];
+      let run = null;
+      for (const it of g.items) {
+        if (run && Math.abs(it.rhi - run.ref) < 0.12 * run.ref && it.tc - run.last < 0.6 * run.ref) { run.items.push(it); run.last = it.tc; }
+        else runs.push(run = { ref: it.rhi, last: it.tc, items: [it] });
+      }
+      for (const rn of runs) {
+        const its = rn.items;
+        if (its.length < 6) continue;
+        const ts = [...new Set(its.map((i) => Math.round(i.tc / (0.02 * rn.ref))))].sort((a, b) => a - b);
+        if (ts.length < 6) continue;
+        let rmaj = 0, rmin = 1e300, t0 = 1e300, t1 = -1e300;
+        for (const i of its) { rmaj = Math.max(rmaj, i.rhi); rmin = Math.min(rmin, i.rlo); t0 = Math.min(t0, i.tlo); t1 = Math.max(t1, i.thi); }
+        const gaps = []; for (let q = 1; q < ts.length; q++) gaps.push((ts[q] - ts[q - 1]) * 0.02 * rn.ref);
+        gaps.sort((a, b) => a - b);
+        const paso = gaps[gaps.length >> 1];
+        const ok = (rmaj - rmin) / rmaj < 0.25 && paso < 0.35 * rmaj;
+        info.push({ anillos: its.length, alturas: ts.length, r: +rmaj.toFixed(3), rmin: +rmin.toFixed(3), L: +(t1 - t0).toFixed(2), paso: +paso.toFixed(3), ok });
+        if (!ok) continue;
+        // interior o exterior: el sentido de las caras de los flancos. La normal del cono apunta hacia
+        // afuera del eje; si las caras van al revés (.F.) el material está afuera: tuerca o agujero.
+        const inner = its.filter((i) => splitArgs(body(i.f)).pop() === '.T.').length < its.length / 2;
+        const o = g.ax.o.map((v) => v * unit);
+        cyl.push({ o, z: g.ax.z, r: (inner ? rmin : rmaj) * unit, t0: t0 * unit, t1: t1 * unit, inner, anillos: true });
+      }
     }
     if (faces.size) for (const x of out) {
       const t = typeOf(x);
